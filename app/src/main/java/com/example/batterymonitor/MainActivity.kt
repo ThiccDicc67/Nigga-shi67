@@ -396,7 +396,6 @@ private fun ColumnScope.HistoryPage(samples: List<Sample>, tab: String, onTab: (
 }
 
 @Composable
-@Composable
 private fun ColumnScope.SettingsPage(b: BatterySnapshot) {
     val context = LocalContext.current
     val usageAllowed = hasUsageAccess(context)

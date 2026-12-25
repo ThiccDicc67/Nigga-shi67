@@ -29,6 +29,7 @@ import android.os.PowerManager
 import android.view.View
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -233,6 +234,11 @@ private fun BatteryMonitorApp(context: Context) {
     var tileTwo by remember { mutableStateOf("Power") }
     var selectedApp by remember { mutableStateOf<AppUsageRow?>(null) }
 
+    BackHandler(enabled = page == "App details") {
+        selectedApp = null
+        page = "Dashboard"
+    }
+
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, intent: Intent?) {
@@ -265,7 +271,7 @@ private fun BatteryMonitorApp(context: Context) {
             when (page) {
                 "Dashboard" -> DashboardPage(battery, samples, selectedMetric, { selectedMetric = it }, range, { range = it }, drainMode, { drainMode = it }, tileTwo, { tileTwo = it }) { app -> selectedApp = app; page = "App details" }
                 "History" -> HistoryPage(samples, historyTab, { historyTab = it })
-                "App details" -> selectedApp?.let { AppDetailsPage(it, samples) { page = "Dashboard" } } ?: DashboardPage(battery, samples, selectedMetric, { selectedMetric = it }, range, { range = it }, drainMode, { drainMode = it }, tileTwo, { tileTwo = it }) { app -> selectedApp = app; page = "App details" }
+                "App details" -> selectedApp?.let { AppDetailsPage(it, samples) { selectedApp = null; page = "Dashboard" } } ?: DashboardPage(battery, samples, selectedMetric, { selectedMetric = it }, range, { range = it }, drainMode, { drainMode = it }, tileTwo, { tileTwo = it }) { app -> selectedApp = app; page = "App details" }
                 else -> SettingsPage(battery)
             }
 
@@ -712,7 +718,14 @@ private data class AppUsageRow(
     val drainPerHour: Float?,
     val estimatedMah: Float?,
     val estimatedMa: Float?,
-    val slices: List<UsageSlice>
+    val slices: List<UsageSlice>,
+    val visibleMs: Long = foregroundMs,
+    val foregroundServiceMs: Long = 0L,
+    val standbyBucket: String = "Unavailable",
+    val lastUsed: Long = 0L,
+    val category: String = "Unknown",
+    val installedAt: Long = 0L,
+    val updatedAt: Long = 0L
 )
 
 private fun hasUsageAccess(context: Context): Boolean {
@@ -771,31 +784,20 @@ private fun readAppUsage(context: Context, startTime: Long, samples: List<Sample
     }
     closeActive(endTime)
 
-    val drainByPackage = mutableMapOf<String, Float>()
-    val orderedSamples = samples.sortedBy { it.time }
-    orderedSamples.zipWithNext().forEach { (a, b) ->
-        val gap = b.time - a.time
-        if (a.time >= startTime && gap in 1..180_000L && a.screenOn && b.screenOn) {
-            val midpoint = a.time + gap / 2
-            val owner = slices.entries.firstOrNull { (_, intervals) ->
-                intervals.any { midpoint >= it.start && midpoint <= it.end }
-            }?.key
-            if (owner != null) {
-                val used = (a.level - b.level).coerceAtLeast(0).toFloat()
-                if (used > 0f) drainByPackage[owner] = (drainByPackage[owner] ?: 0f) + used
-            }
-        }
-    }
-
+    // Battery percentage is coarse, so apportion the session drop by foreground time.
+    val orderedSamples = samples.filter { it.time >= startTime }.sortedBy { it.time }
+    val sessionDrop = ((orderedSamples.firstOrNull()?.level ?: 0) - (orderedSamples.lastOrNull()?.level ?: 0)).coerceAtLeast(0)
+    val totalForeground = slices.values.sumOf { list -> list.sumOf { it.duration } }.toFloat()
     val battery = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
     val chargeCounter = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
     val level = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(1, 100)
     val capacityMah = if (chargeCounter > 0) (chargeCounter / 1000f) * 100f / level else null
+    val usageStats = runCatching { manager.queryAndAggregateUsageStats(startTime, endTime) }.getOrNull() ?: emptyMap()
 
     return slices.mapNotNull { (pkg, intervals) ->
         val total = intervals.sumOf { it.duration }
         if (total <= 0L || pkg == context.packageName) null else {
-            val drain = drainByPackage[pkg]?.takeIf { it > 0f }
+            val drain = if (sessionDrop > 0 && totalForeground > 0f) sessionDrop * total / totalForeground else null
             val hours = total / 3_600_000f
             val rate = drain?.div(hours)
             val mah = if (drain != null && capacityMah != null) drain * capacityMah / 100f else null
@@ -803,7 +805,30 @@ private fun readAppUsage(context: Context, startTime: Long, samples: List<Sample
             val label = runCatching {
                 context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(pkg, 0)).toString()
             }.getOrDefault(pkg.substringAfterLast('.'))
-            AppUsageRow(pkg, label, total, launches[pkg] ?: 0, drain, rate, mah, equivalentMa, intervals.sortedByDescending { it.end })
+            val stats = usageStats[pkg]
+            val info = runCatching { context.packageManager.getApplicationInfo(pkg, 0) }.getOrNull()
+            val pkgInfo = runCatching { context.packageManager.getPackageInfo(pkg, 0) }.getOrNull()
+            val bucket = when (stats?.appStandbyBucket) {
+                5 -> "Active"; 10 -> "Working set"; 20 -> "Frequent"; 30 -> "Rare"; 40 -> "Restricted"
+                else -> "Unavailable"
+            }
+            val category = when (info?.category) {
+                android.content.pm.ApplicationInfo.CATEGORY_GAME -> "Game"
+                android.content.pm.ApplicationInfo.CATEGORY_AUDIO -> "Audio"
+                android.content.pm.ApplicationInfo.CATEGORY_VIDEO -> "Video"
+                android.content.pm.ApplicationInfo.CATEGORY_IMAGE -> "Image"
+                android.content.pm.ApplicationInfo.CATEGORY_SOCIAL -> "Social"
+                android.content.pm.ApplicationInfo.CATEGORY_NEWS -> "News"
+                android.content.pm.ApplicationInfo.CATEGORY_MAPS -> "Maps"
+                android.content.pm.ApplicationInfo.CATEGORY_PRODUCTIVITY -> "Productivity"
+                android.content.pm.ApplicationInfo.CATEGORY_ACCESSIBILITY -> "Accessibility"
+                else -> "Uncategorized"
+            }
+            AppUsageRow(pkg, label, total, launches[pkg] ?: 0, drain, rate, mah, equivalentMa,
+                intervals.sortedByDescending { it.end }, stats?.totalTimeVisible ?: total,
+                stats?.totalTimeForegroundService ?: 0L, bucket,
+                stats?.lastTimeUsed ?: intervals.maxOfOrNull { it.end } ?: 0L,
+                category, pkgInfo?.firstInstallTime ?: 0L, pkgInfo?.lastUpdateTime ?: 0L)
         }
     }.sortedWith(compareByDescending<AppUsageRow> { it.estimatedDrainPct ?: -1f }.thenByDescending { it.foregroundMs }).take(20)
 }
@@ -896,60 +921,64 @@ private fun AppUsageSection(context: Context, samples: List<Sample>, plugged: Bo
 
 @Composable
 private fun ColumnScope.AppDetailsPage(app: AppUsageRow, samples: List<Sample>, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val dateFormat = remember { java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM) }
+    val dateTimeFormat = remember { java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT) }
     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        PageHeading("App details")
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            PageHeading("App details")
+            Spacer(Modifier.weight(1f))
+            Text("‹ Back", color = Purple, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { onBack() }.padding(6.dp))
+        }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            val context = LocalContext.current
             AppIcon(context, app.packageName, Modifier.size(56.dp))
             Column(Modifier.weight(1f)) {
                 Text(app.label, color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                Text("Foreground activity", color = Muted, fontSize = 12.sp)
+                Text(app.packageName, color = Muted, fontSize = 10.sp, maxLines = 1)
             }
-            Text("‹ Back", color = Purple, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { onBack() }.padding(6.dp))
         }
         CardBox(roomy = true) {
             Text("ESTIMATED BATTERY USE", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
             Text(app.estimatedDrainPct?.let { String.format(Locale.US, "%.2f%%", it) } ?: "Not enough samples", color = Ink, fontSize = 30.sp, fontWeight = FontWeight.Bold)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Column {
-                    Text("Drain / hour", color = Muted, fontSize = 10.sp)
-                    Text(app.drainPerHour?.let { String.format(Locale.US, "%.2f%%/h", it) } ?: "Unavailable", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                }
-                Column(horizontalAlignment = Alignment.End) {
-                    Text("Estimated mAh", color = Muted, fontSize = 10.sp)
-                    Text(app.estimatedMah?.let { String.format(Locale.US, "%.1f mAh", it) } ?: "Unavailable", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                }
+                Column { Text("Drain / hour", color = Muted, fontSize = 10.sp); Text(app.drainPerHour?.let { String.format(Locale.US, "%.2f%%/h", it) } ?: "Unavailable", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
+                Column(horizontalAlignment = Alignment.End) { Text("Estimated mAh", color = Muted, fontSize = 10.sp); Text(app.estimatedMah?.let { String.format(Locale.US, "%.1f mAh", it) } ?: "Unavailable", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
             }
             Divider(color = Bg)
-            Text("Estimated average draw: ${app.estimatedMa?.let { String.format(Locale.US, "%.0f mA", it) } ?: "Unavailable"}", color = Muted, fontSize = 12.sp)
-            Text("These are estimates from sampled battery-level drops during this app's foreground time, not a direct per-app current sensor.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
+            Text("Estimated average draw: " + (app.estimatedMa?.let { String.format(Locale.US, "%.0f mA", it) } ?: "Unavailable"), color = Muted, fontSize = 12.sp)
+            Text("Estimate apportioned by foreground time across this battery session. Not a direct per-app current measurement.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
         }
         CardBox(roomy = true) {
             Text("USAGE", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Column {
-                    Text("Screen time", color = Muted, fontSize = 10.sp)
-                    Text(timeLabel(app.foregroundMs), color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                }
-                Column(horizontalAlignment = Alignment.End) {
-                    Text("Launches", color = Muted, fontSize = 10.sp)
-                    Text("${app.launches}", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                }
+                Column(Modifier.weight(1f)) { Text("Screen time", color = Muted, fontSize = 10.sp); Text(timeLabel(app.foregroundMs), color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold); Spacer(Modifier.height(8.dp)); Text("Visible time", color = Muted, fontSize = 10.sp); Text(timeLabel(app.visibleMs), color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold) }
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) { Text("Launches", color = Muted, fontSize = 10.sp); Text("${app.launches}", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold); Spacer(Modifier.height(8.dp)); Text("Foreground service", color = Muted, fontSize = 10.sp); Text(timeLabel(app.foregroundServiceMs), color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold) }
+            }
+            Divider(color = Bg)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Column { Text("Standby bucket", color = Muted, fontSize = 10.sp); Text(app.standbyBucket, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
+                Column(horizontalAlignment = Alignment.End) { Text("Last used", color = Muted, fontSize = 10.sp); Text(if (app.lastUsed > 0L) dateTimeFormat.format(java.util.Date(app.lastUsed)) else "Unavailable", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
             }
         }
         CardBox(roomy = true) {
-            Text("RECENT ACTIVITY", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            if (app.slices.isEmpty()) Text("No activity timeline available.", color = Muted, fontSize = 12.sp)
-            app.slices.take(8).forEach { slice ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(timeOfDay(slice.start), color = Muted, fontSize = 12.sp)
-                    Text(timeLabel(slice.duration), color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
+            Text("NETWORK", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text("Per-app Wi-Fi and mobile data totals are not exposed to ordinary apps on this Android build.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Column { Text("Wi-Fi", color = Muted, fontSize = 10.sp); Text("Unavailable", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold) }; Column(horizontalAlignment = Alignment.End) { Text("Mobile data", color = Muted, fontSize = 10.sp); Text("Unavailable", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold) } }
+        }
+        CardBox(roomy = true) {
+            Text("ABOUT THIS APP", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Column(Modifier.weight(1f)) { Text("Category", color = Muted, fontSize = 10.sp); Text(app.category, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) { Text("Installed", color = Muted, fontSize = 10.sp); Text(if (app.installedAt > 0L) dateFormat.format(java.util.Date(app.installedAt)) else "Unavailable", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+            }
+            Divider(color = Bg)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Column(Modifier.weight(1f)) { Text("Last updated", color = Muted, fontSize = 10.sp); Text(if (app.updatedAt > 0L) dateFormat.format(java.util.Date(app.updatedAt)) else "Unavailable", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) { Text("Package", color = Muted, fontSize = 10.sp); Text(app.packageName.substringAfterLast("."), color = Ink, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) }
             }
         }
     }
 }
-
 @Composable
 private fun DrainSection(samples: List<Sample>) {
     CardBox(roomy = true) {

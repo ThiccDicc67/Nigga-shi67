@@ -18,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -187,22 +188,25 @@ private fun ColumnScope.DashboardPage(
     ) {
         item {
             CardBox {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("BATTERY LEVEL", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                        Text("${b.level}%", color = Ink, fontSize = 43.sp, fontWeight = FontWeight.Bold)
-                        Text(b.status, color = if (b.status == "Charging") Green else Purple, fontSize = 13.sp)
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text("ESTIMATED REMAINING", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
-                        Text(remainingTime(samples, b), color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                        Text("Battery health · ${b.health}", color = Muted, fontSize = 11.sp)
-                    }
+                Column {
+                    Text("BATTERY LEVEL", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                    Text("${b.level}%", color = Ink, fontSize = 43.sp, fontWeight = FontWeight.Bold)
+                    Text(b.status, color = if (b.status == "Charging") Green else Purple, fontSize = 13.sp)
                 }
                 Spacer(Modifier.height(14.dp))
                 Box(Modifier.fillMaxWidth().height(14.dp).background(Color(0xFFE9EAF2), CircleShape)) {
                     Box(Modifier.fillMaxWidth(b.level.coerceIn(0, 100) / 100f).height(14.dp).background(Purple, CircleShape))
                 }
+                Spacer(Modifier.height(8.dp))
+                Text("Battery health · ${b.health}", color = Muted, fontSize = 11.sp)
+            }
+        }
+        item {
+            CardBox {
+                Text("ESTIMATED REMAINING", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
+                Spacer(Modifier.height(5.dp))
+                Text(remainingTime(samples, b), color = Ink, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+                Text("Estimate based on recent battery-level change", color = Muted, fontSize = 11.sp)
             }
         }
         item {

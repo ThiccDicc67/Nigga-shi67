@@ -396,27 +396,39 @@ private fun ColumnScope.HistoryPage(samples: List<Sample>, tab: String, onTab: (
 }
 
 @Composable
+@Composable
 private fun ColumnScope.SettingsPage(b: BatterySnapshot) {
+    val context = LocalContext.current
+    val usageAllowed = hasUsageAccess(context)
+    val notificationsAllowed = Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         PageHeading("Settings")
+        CardBox {
+            Text("App usage and network access", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text(if (usageAllowed) "Usage access is enabled. App activity and per-app network counters can be queried." else "Usage access is needed for app names, screen time, launches and per-app Wi-Fi/mobile data.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
+            Button(onClick = { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }) {
+                Text(if (usageAllowed) "Manage Usage access" else "Grant Usage access")
+            }
+            Text("This is a special Android setting, not a normal runtime permission. It lets this app read app-usage and network-usage statistics.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
+        }
         CardBox {
             Text("Reading information", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             Text("Current: ${b.currentMa?.let { String.format(Locale.US, "%.0f mA", it) } ?: "Not reported by this device"}", color = Muted, fontSize = 13.sp)
             Text("Voltage: ${b.voltageV?.let { String.format(Locale.US, "%.3f V", it) } ?: "Not reported by this device"}", color = Muted, fontSize = 13.sp)
-            Text("Power is calculated from current × voltage. Android may not expose live electrical readings on every device. The app will not fabricate them.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
+            Text("Power is calculated from current × voltage. The app also estimates average current from changes in the battery energy or charge counter when available. Android may not expose these readings on every device; the app will not fabricate them.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
         }
         CardBox {
             Text("Background tracking", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-            Text("A small ongoing notification keeps screen-on and screen-off drain tracking active. Allow notifications so Android can show the monitoring status.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
+            Text(if (notificationsAllowed) "Notifications are allowed. The ongoing notification indicates that battery and screen-state tracking is active." else "Notifications are blocked. Android can still show the app in its active-app controls, but allow notifications to see the tracking status.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
+            if (!notificationsAllowed) Button(onClick = { (context as? MainActivity)?.requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 4108) }) { Text("Allow notifications") }
         }
         CardBox {
-            Text("Local history", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-            Text("Battery samples and app-usage estimates stay on this device. Screen-off history starts from this version.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
+            Text("Privacy and local history", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text("Battery samples and app-usage/network totals are processed on this device and saved locally. This app does not request internet, location, phone-state, contacts or storage permissions.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
         }
     }
 }
-
 @Composable
 private fun HistoryChartCard(title: String, unit: String, values: List<Float>, color: Color) {
     CardBox {

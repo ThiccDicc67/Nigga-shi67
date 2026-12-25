@@ -771,14 +771,15 @@ private fun currentUsageSessionStart(samples: List<Sample>, plugged: Boolean): L
         ?: max(System.currentTimeMillis() - 24L * 60 * 60 * 1000, ordered.firstOrNull()?.time ?: 0L)
 }
 
-private data class AppNetworkBytes(val wifi: Long, val mobile: Long)
+private data class AppNetworkBytes(val wifi: Long?, val mobile: Long?)
+private data class AppNetworkUsage(val byUid: Map<Int, AppNetworkBytes>, val wifiAvailable: Boolean, val mobileAvailable: Boolean)
 
-private fun readPerAppNetworkBytes(context: Context, startTime: Long, endTime: Long): Map<Int, AppNetworkBytes> {
+private fun readPerAppNetworkBytes(context: Context, startTime: Long, endTime: Long): AppNetworkUsage {
     val manager = context.getSystemService(Context.NETWORK_STATS_SERVICE) as NetworkStatsManager
     val wifi = mutableMapOf<Int, Long>()
     val mobile = mutableMapOf<Int, Long>()
-    fun collect(type: Int, target: MutableMap<Int, Long>) {
-        val stats = manager.querySummary(type, null, startTime, endTime) ?: return
+    fun collect(type: Int, target: MutableMap<Int, Long>): Boolean = try {
+        val stats = manager.querySummary(type, null, startTime, endTime) ?: return false
         try {
             val bucket = NetworkStats.Bucket()
             while (stats.hasNextBucket()) {
@@ -789,11 +790,15 @@ private fun readPerAppNetworkBytes(context: Context, startTime: Long, endTime: L
                 }
             }
         } finally { stats.close() }
-    }
-    collect(ConnectivityManager.TYPE_WIFI, wifi)
+        true
+    } catch (_: SecurityException) { false } catch (_: RuntimeException) { false }
+    val wifiOk = collect(ConnectivityManager.TYPE_WIFI, wifi)
     // Null subscriberId queries all mobile networks without accessing SIM identity.
-    collect(ConnectivityManager.TYPE_MOBILE, mobile)
-    return (wifi.keys + mobile.keys).associateWith { uid -> AppNetworkBytes(wifi[uid] ?: 0L, mobile[uid] ?: 0L) }
+    val mobileOk = collect(ConnectivityManager.TYPE_MOBILE, mobile)
+    val byUid = (wifi.keys + mobile.keys).associateWith { uid ->
+        AppNetworkBytes(if (wifiOk) wifi[uid] ?: 0L else null, if (mobileOk) mobile[uid] ?: 0L else null)
+    }
+    return AppNetworkUsage(byUid, wifiOk, mobileOk)
 }
 private fun readAppUsage(context: Context, startTime: Long, samples: List<Sample>): List<AppUsageRow> {
     if (!hasUsageAccess(context)) return emptyList()
@@ -839,7 +844,7 @@ private fun readAppUsage(context: Context, startTime: Long, samples: List<Sample
     val level = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(1, 100)
     val capacityMah = if (chargeCounter > 0) (chargeCounter / 1000f) * 100f / level else null
     val usageStats = runCatching { manager.queryAndAggregateUsageStats(startTime, endTime) }.getOrNull() ?: emptyMap()
-    val networkBytes = runCatching { readPerAppNetworkBytes(context, startTime, endTime) }.getOrNull()
+    val networkUsage = readPerAppNetworkBytes(context, startTime, endTime)
 
     return slices.mapNotNull { (pkg, intervals) ->
         val total = intervals.sumOf { it.duration }
@@ -873,8 +878,8 @@ private fun readAppUsage(context: Context, startTime: Long, samples: List<Sample
                 if (Build.VERSION.SDK_INT >= 29) stats?.totalTimeForegroundServiceUsed ?: 0L else 0L, bucket,
                 stats?.lastTimeUsed ?: intervals.maxOfOrNull { it.end } ?: 0L,
                 category, pkgInfo?.firstInstallTime ?: 0L, pkgInfo?.lastUpdateTime ?: 0L,
-                networkBytes?.get(info?.uid ?: -1)?.wifi,
-                networkBytes?.get(info?.uid ?: -1)?.mobile)
+                networkUsage.let { if (it.wifiAvailable) it.byUid[info?.uid ?: -1]?.wifi ?: 0L else null },
+                networkUsage.let { if (it.mobileAvailable) it.byUid[info?.uid ?: -1]?.mobile ?: 0L else null })
         }
     }.sortedWith(compareByDescending<AppUsageRow> { it.estimatedDrainPct ?: -1f }.thenByDescending { it.foregroundMs }).take(20)
 }
@@ -938,7 +943,7 @@ private fun AppUsageSection(context: Context, samples: List<Sample>, plugged: Bo
             Text(if (plugged) "SINCE PLUG-IN" else "SINCE UNPLUG", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
         }
         if (!allowed) {
-            Text("Usage access is needed to show app names, icons, screen time and launches.", color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
+            Text("Usage access enables app activity and per-app Wi-Fi/mobile data totals.", color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
             Button(onClick = { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }) {
                 Text("Grant Usage access")
             }

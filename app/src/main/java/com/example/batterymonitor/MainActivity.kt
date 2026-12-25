@@ -85,10 +85,11 @@ data class BatterySnapshot(
     val health: String = "Unknown",
     val plugged: Boolean = false,
     val energyNwh: Long? = null,
-    val chargeCounterUah: Long? = null
+    val chargeCounterUah: Long? = null,
+    val energyDerivedPowerW: Float? = null
 ) {
     val powerW: Float?
-        get() = if (currentMa != null && voltageV != null) abs(currentMa) * voltageV / 1000f else null
+        get() = if (currentMa != null && voltageV != null) abs(currentMa) * voltageV / 1000f else energyDerivedPowerW
 }
 
 data class Sample(
@@ -627,14 +628,29 @@ private fun chargeDerivedCurrent(previous: Sample?, current: BatterySnapshot, no
     val elapsedMs = now - previous.time
     if (elapsedMs !in 5_000L..600_000L) return null
     val hours = elapsedMs / 3_600_000f
-    val ma = (after - before) / hours
-    return ma.takeIf { abs(it) in 5f..10_000f }
+    // Charge counter is in µAh; µAh per hour gives µA, so convert to mA.
+    val ma = (after - before) / hours / 1000f
+    return ma.takeIf { abs(it) in 1f..10_000f }
+}
+
+private fun energyDerivedPower(previous: Sample?, current: BatterySnapshot, now: Long): Float? {
+    val before = previous?.energyNwh ?: return null
+    val after = current.energyNwh ?: return null
+    val elapsedMs = now - previous.time
+    if (elapsedMs !in 5_000L..600_000L) return null
+    val hours = elapsedMs / 3_600_000f
+    // Battery energy counter is nWh. Its absolute rate gives average battery power in watts.
+    val watts = abs(after - before) / 1_000_000_000f / hours
+    return watts.takeIf { it in 0.005f..50f }
 }
 
 private fun enrichBatterySnapshot(snapshot: BatterySnapshot, previous: Sample?, now: Long): BatterySnapshot {
-    if (snapshot.currentMa != null) return snapshot
-    val derived = energyDerivedCurrent(previous, snapshot, now) ?: chargeDerivedCurrent(previous, snapshot, now) ?: return snapshot
-    return snapshot.copy(currentMa = derived)
+    val power = energyDerivedPower(previous, snapshot, now)
+    val current = snapshot.currentMa
+        ?: energyDerivedCurrent(previous, snapshot, now)
+        ?: chargeDerivedCurrent(previous, snapshot, now)
+        ?: if (power != null && snapshot.voltageV != null) power * 1000f / snapshot.voltageV else null
+    return snapshot.copy(currentMa = current, energyDerivedPowerW = power)
 }
 private fun readSysfsLong(paths: List<String>): Pair<Long, String>? {
     for (path in paths) {
@@ -975,12 +991,12 @@ private fun AppUsageSection(context: Context, samples: List<Sample>, plugged: Bo
                         AppIcon(context, app.packageName, Modifier.size(39.dp))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(app.label, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                            Text("${timeLabel(app.foregroundMs)}  ·  ${app.launches} launches", color = Muted, fontSize = 10.sp)
-                            Text("Wi-Fi ${app.wifiBytes?.let(::formatBytes) ?: "—"}  ·  Mobile ${app.mobileBytes?.let(::formatBytes) ?: "—"}", color = Muted, fontSize = 9.sp)
+                            Text("${timeLabel(app.foregroundMs)} used  ·  ${app.launches} launches", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+
                         }
                         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(app.estimatedDrainPct?.let { String.format(Locale.US, "%.1f%%", it) } ?: "—", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                            Text(app.drainPerHour?.let { String.format(Locale.US, "%.1f%%/h", it) } ?: "Drain/h —", color = Muted, fontSize = 10.sp)
+                            Text(app.estimatedDrainPct?.let { String.format(Locale.US, "%.1f%% used", it) } ?: "—", color = Purple, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                            Text(app.drainPerHour?.let { String.format(Locale.US, "%.1f%%/h", it) } ?: "Drain/h —", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                         Text("›", color = Muted, fontSize = 20.sp)
                     }
@@ -998,9 +1014,7 @@ private fun ColumnScope.AppDetailsPage(app: AppUsageRow, samples: List<Sample>, 
     val dateFormat = remember { java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM) }
     val dateTimeFormat = remember { java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT) }
     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            PageHeading("App details")
-            Spacer(Modifier.weight(1f))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
             Text("‹ Back", color = Purple, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { onBack() }.padding(6.dp))
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

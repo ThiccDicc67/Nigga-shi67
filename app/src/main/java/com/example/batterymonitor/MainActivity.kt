@@ -60,7 +60,7 @@ data class BatterySnapshot(
     val currentMa: Float? = null,
     val status: String = "Unknown",
     val health: String = "Unknown",
-    val plugged: Boolean = false
+    val plugged: Boolean? = null
 ) {
     val powerW: Float?
         get() = if (currentMa != null && voltageV != null) abs(currentMa) * voltageV / 1000f else null
@@ -193,7 +193,7 @@ private fun ColumnScope.DashboardPage(
     LazyColumn(
         Modifier.weight(1f).fillMaxWidth(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -222,7 +222,7 @@ private fun ColumnScope.DashboardPage(
         item { AppUsageSection(context) }
         item { DrainSection(samples) }
         item {
-            CardBox {
+            CardBox(roomy = true) {
                 Text("LIVE TREND", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(9.dp))
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -290,13 +290,13 @@ private fun HistoryChartCard(title: String, unit: String, values: List<Float>, c
 }
 
 @Composable
-private fun CardBox(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+private fun CardBox(modifier: Modifier = Modifier, roomy: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = Color.White),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-    ) { Column(Modifier.padding(14.dp), content = content) }
+    ) { Column(Modifier.padding(if (roomy) 18.dp else 14.dp), content = content) }
 }
 
 @Composable
@@ -446,7 +446,7 @@ private fun loadSamples(context: Context): List<Sample> {
         if (p.size < 6) null else runCatching {
             val t = p[0].toLong()
             Sample(t, p[1].toInt(), p[2].toFloatOrNull(), p[3].toFloatOrNull(), p[4].toFloatOrNull(), p[5].toFloatOrNull(),
-                p.getOrNull(6)?.toBooleanStrictOrNull() ?: true, p.getOrNull(7)?.toLongOrNull() ?: t, p.getOrNull(8)?.toLongOrNull() ?: t, p.getOrNull(9)?.toBooleanStrictOrNull() ?: false)
+                p.getOrNull(6)?.toBooleanStrictOrNull() ?: true, p.getOrNull(7)?.toLongOrNull() ?: t, p.getOrNull(8)?.toLongOrNull() ?: t, p.getOrNull(9)?.toBooleanStrictOrNull())
         }.getOrNull()
     }
 }
@@ -499,14 +499,14 @@ private data class BatterySession(val charging: Boolean, val start: Sample, val 
 }
 private fun buildSessions(samples: List<Sample>): List<BatterySession> {
     if (samples.size < 2) return emptyList()
-    val ordered = samples.sortedBy { it.time }
+    val ordered = samples.filter { it.plugged != null }.sortedBy { it.time }
     val result = mutableListOf<BatterySession>()
     var start = ordered.first()
     var previous = start
-    var charging = start.plugged
+    var charging = start.plugged == true
     for (sample in ordered.drop(1)) {
         // Only Android's physical plugged state starts or ends a charge session.
-        if (sample.plugged != charging && sample.time > start.time) {
+        if ((sample.plugged == true) != charging && sample.time > start.time) {
             result += BatterySession(charging, start, previous)
             start = sample
             charging = sample.plugged
@@ -550,7 +550,7 @@ private fun AppUsageSection(context: Context) {
     var refresh by remember { mutableIntStateOf(0) }
     val allowed = remember(refresh) { hasUsageAccess(context) }
     val usage = remember(refresh, allowed) { readAppUsage(context) }
-    CardBox {
+    CardBox(roomy = true) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("APP USAGE", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             Text("LAST 24H", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
@@ -558,6 +558,7 @@ private fun AppUsageSection(context: Context) {
         if (!allowed) {
             Text("Usage access is needed to show which apps were on screen and for how long.", color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
             Button(onClick = { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }) { Text("Grant Usage access") }
+            Text("After returning from Settings, tap here to check again.", color = Purple, fontSize = 11.sp, modifier = Modifier.clickable { refresh++ }.padding(4.dp))
         } else {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Text("Refresh", color = Purple, fontSize = 11.sp, modifier = Modifier.clickable { refresh++ }.padding(4.dp))
@@ -576,7 +577,7 @@ private fun AppUsageSection(context: Context) {
 
 @Composable
 private fun DrainSection(samples: List<Sample>) {
-    CardBox {
+    CardBox(roomy = true) {
         Text("DRAIN", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
         DrainDetails(samples)
     }

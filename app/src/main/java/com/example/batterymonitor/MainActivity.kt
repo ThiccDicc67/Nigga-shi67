@@ -91,6 +91,13 @@ private fun BatteryMonitorApp(context: Context) {
     var tileOne by remember { mutableStateOf("Temperature") }
     var tileTwo by remember { mutableStateOf("Power") }
 
+    LaunchedEffect(showVoltage) {
+        if (!showVoltage) {
+            if (tileOne == "Voltage") tileOne = "Temperature"
+            if (tileTwo == "Voltage") tileTwo = "Power"
+        }
+    }
+
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, intent: Intent?) {
@@ -492,11 +499,9 @@ private fun readBatterySnapshot(context: Context, intent: Intent? = null): Batte
     val manager = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
     val now = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
     val average = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE)
-    val raw = when {
-        now != Int.MIN_VALUE && abs(now) >= 500 -> now
-        average != Int.MIN_VALUE && abs(average) >= 500 -> average
-        else -> Int.MIN_VALUE
-    }
+    val raw = listOf(now, average)
+        .filter { it != Int.MIN_VALUE && abs(it) >= 500 }
+        .maxByOrNull { abs(it) } ?: Int.MIN_VALUE
     val current = if (raw == Int.MIN_VALUE) null else raw / 1000f
     return BatterySnapshot(percent, temp, voltage, current, status, health)
 }

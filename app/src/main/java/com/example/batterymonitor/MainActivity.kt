@@ -4,6 +4,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.app.AppOpsManager
+import android.app.usage.UsageStatsManager
+import android.provider.Settings
+import android.os.Process
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
@@ -16,6 +20,8 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -53,7 +59,8 @@ data class BatterySnapshot(
     val voltageV: Float? = null,
     val currentMa: Float? = null,
     val status: String = "Unknown",
-    val health: String = "Unknown"
+    val health: String = "Unknown",
+    val plugged: Boolean = false
 ) {
     val powerW: Float?
         get() = if (currentMa != null && voltageV != null) abs(currentMa) * voltageV / 1000f else null
@@ -68,7 +75,8 @@ data class Sample(
     val current: Float?,
     val screenOn: Boolean = true,
     val elapsed: Long = time,
-    val uptime: Long = time
+    val uptime: Long = time,
+    val plugged: Boolean = false
 )
 
 class MainActivity : ComponentActivity() {
@@ -120,7 +128,7 @@ private fun BatteryMonitorApp(context: Context) {
             val now = System.currentTimeMillis()
             if (now - lastSaved >= 30_000L) {
                 val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-                val next = Sample(now, battery.level, battery.temperatureC, battery.powerW, battery.voltageV, battery.currentMa, pm.isInteractive, SystemClock.elapsedRealtime(), SystemClock.uptimeMillis())
+                val next = Sample(now, battery.level, battery.temperatureC, battery.powerW, battery.voltageV, battery.currentMa, pm.isInteractive, SystemClock.elapsedRealtime(), SystemClock.uptimeMillis(), battery.plugged)
                 samples = (samples + next).takeLast(2880)
                 saveSamples(context, samples)
                 lastSaved = now
@@ -180,65 +188,55 @@ private fun ColumnScope.DashboardPage(
     b: BatterySnapshot, samples: List<Sample>, metric: String, onMetric: (String) -> Unit,
     range: String, onRange: (String) -> Unit, drainMode: Boolean, onDrainMode: (Boolean) -> Unit,
     tileTwo: String, onTileTwo: (String) -> Unit
-) {
+ ) {
+    val context = LocalContext.current
     LazyColumn(
         Modifier.weight(1f).fillMaxWidth(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            CardBox {
-                Column {
-                    Text("BATTERY LEVEL", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                    Text("${b.level}%", color = Ink, fontSize = 43.sp, fontWeight = FontWeight.Bold)
-                    Text(b.status, color = if (b.status == "Charging") Green else Purple, fontSize = 13.sp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                CardBox(Modifier.weight(1.15f)) {
+                    Text("BATTERY HEALTH", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
+                    Text("${b.level}%", color = Ink, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+                    Box(Modifier.fillMaxWidth().height(11.dp).background(Color(0xFFE9EAF2), CircleShape)) {
+                        Box(Modifier.fillMaxWidth(b.level.coerceIn(0, 100) / 100f).height(11.dp).background(Purple, CircleShape))
+                    }
+                    Text(b.health, color = Muted, fontSize = 11.sp, maxLines = 1)
                 }
-                Spacer(Modifier.height(14.dp))
-                Box(Modifier.fillMaxWidth().height(14.dp).background(Color(0xFFE9EAF2), CircleShape)) {
-                    Box(Modifier.fillMaxWidth(b.level.coerceIn(0, 100) / 100f).height(14.dp).background(Purple, CircleShape))
+                CardBox(Modifier.weight(0.85f)) {
+                    Text("TIME REMAINING", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp)
+                    Spacer(Modifier.height(7.dp))
+                    Text(remainingTime(samples, b), color = Ink, fontSize = 21.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+                    Text(if (b.status == "Charging") "Until full" else "Estimated", color = Muted, fontSize = 11.sp)
                 }
-                Spacer(Modifier.height(8.dp))
-                Text("Battery health · ${b.health}", color = Muted, fontSize = 11.sp)
             }
         }
         item {
-            CardBox {
-                Text("ESTIMATED REMAINING", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
-                Spacer(Modifier.height(5.dp))
-                Text(remainingTime(samples, b), color = Ink, fontSize = 25.sp, fontWeight = FontWeight.Bold)
-                Text("Estimate based on recent battery-level change", color = Muted, fontSize = 11.sp)
-            }
-        }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                 MetricTile("Temperature", b.temperatureC?.let { String.format(Locale.US, "%.1f °C", it) } ?: "Unavailable", Purple, Modifier.weight(1f))
                 MetricTileSelector(tileTwo, onTileTwo, b, Blue, Modifier.weight(1f))
             }
         }
+        item { AppUsageSection(context) }
+        item { DrainSection(samples) }
         item {
             CardBox {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ChoiceChip("Live trend", !drainMode) { onDrainMode(false) }
-                    ChoiceChip("Drain", drainMode) { onDrainMode(true) }
-                }
-                Spacer(Modifier.height(14.dp))
-                if (!drainMode) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ChoiceChip("Temperature", metric == "Temperature") { onMetric("Temperature") }
-                        ChoiceChip("Watts", metric == "Power") { onMetric("Power") }
-                        ChoiceChip("Current", metric == "Current") { onMetric("Current") }
-                        ChoiceChip("Voltage", metric == "Voltage") { onMetric("Voltage") }
+                Text("LIVE TREND", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(9.dp))
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("Temperature" to "Temperature", "Watts" to "Power", "Current" to "Current", "Voltage" to "Voltage").forEach { (label, value) ->
+                        ChoiceChip(label, metric == value) { onMetric(value) }
                     }
-                    Spacer(Modifier.height(12.dp))
-                    RangePicker(range, onRange)
-                    Spacer(Modifier.height(12.dp))
-                    val values = filtered(samples, range).mapNotNull { s -> when (metric) { "Temperature" -> s.temp; "Power" -> s.power; "Current" -> s.current; "Voltage" -> s.voltage; else -> null } }
-                    TrendGraph(values, if (metric == "Temperature") Purple else Blue)
-                    Spacer(Modifier.height(8.dp))
-                    StatsLine(values, when (metric) { "Temperature" -> "°C"; "Current" -> "mA"; "Voltage" -> "V"; else -> "W" })
-                } else {
-                    DrainDetails(samples)
                 }
+                Spacer(Modifier.height(9.dp))
+                RangePicker(range, onRange)
+                Spacer(Modifier.height(7.dp))
+                val values = filtered(samples, range).mapNotNull { sample -> when (metric) { "Temperature" -> sample.temp; "Power" -> sample.power; "Current" -> sample.current; "Voltage" -> sample.voltage; else -> null } }
+                TrendGraph(values, if (metric == "Temperature") Purple else Blue)
+                Spacer(Modifier.height(5.dp))
+                StatsLine(values, when (metric) { "Temperature" -> "°C"; "Current" -> "mA"; "Voltage" -> "V"; else -> "W" })
             }
         }
         item {
@@ -250,16 +248,14 @@ private fun ColumnScope.DashboardPage(
 @Composable
 private fun ColumnScope.HistoryPage(samples: List<Sample>, tab: String, onTab: (String) -> Unit) {
     val sessions = remember(samples) { buildSessions(samples) }
-    LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            CardBox {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ChoiceChip("Charge", tab == "Charge") { onTab("Charge") }
-                    ChoiceChip("Last sessions", tab == "Last sessions") { onTab("Last sessions") }
-                }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                HistoryTabCard("Charge", tab == "Charge", Modifier.weight(1f)) { onTab("Charge") }
+                HistoryTabCard("Last sessions", tab == "Last sessions", Modifier.weight(1f)) { onTab("Last sessions") }
             }
         }
-        val shown = if (tab == "Charge") sessions.filter { it.charging } else sessions
+        val shown = if (tab == "Charge") sessions.filter { it.charging } else sessions.filter { !it.charging }
         if (shown.isEmpty()) item { EmptyHistory("No sessions recorded yet. History builds while monitoring is active.") }
         items(shown.takeLast(20).reversed().size) { index -> SessionCard(shown.takeLast(20).reversed()[index]) }
     }
@@ -294,13 +290,13 @@ private fun HistoryChartCard(title: String, unit: String, values: List<Float>, c
 }
 
 @Composable
-private fun CardBox(content: @Composable ColumnScope.() -> Unit) {
+private fun CardBox(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = Color.White),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-    ) { Column(Modifier.padding(18.dp), content = content) }
+    ) { Column(Modifier.padding(14.dp), content = content) }
 }
 
 @Composable
@@ -314,7 +310,7 @@ private fun MetricTileSelector(selected: String, onSelected: (String) -> Unit, b
         else -> "Unavailable"
     }
     Card(modifier, shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
-        Column(Modifier.padding(14.dp)) {
+        Column(Modifier.padding(11.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(selected, color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1)
                 Box {
@@ -335,7 +331,7 @@ private fun MetricTileSelector(selected: String, onSelected: (String) -> Unit, b
 @Composable
 private fun MetricTile(title: String, value: String, accent: Color, modifier: Modifier = Modifier) {
     Card(modifier, shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
-        Column(Modifier.padding(15.dp)) {
+        Column(Modifier.padding(11.dp)) {
             Text(title, color = Muted, fontSize = 12.sp)
             Spacer(Modifier.height(7.dp))
             Text(value, color = Ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
@@ -450,14 +446,14 @@ private fun loadSamples(context: Context): List<Sample> {
         if (p.size < 6) null else runCatching {
             val t = p[0].toLong()
             Sample(t, p[1].toInt(), p[2].toFloatOrNull(), p[3].toFloatOrNull(), p[4].toFloatOrNull(), p[5].toFloatOrNull(),
-                p.getOrNull(6)?.toBooleanStrictOrNull() ?: true, p.getOrNull(7)?.toLongOrNull() ?: t, p.getOrNull(8)?.toLongOrNull() ?: t)
+                p.getOrNull(6)?.toBooleanStrictOrNull() ?: true, p.getOrNull(7)?.toLongOrNull() ?: t, p.getOrNull(8)?.toLongOrNull() ?: t, p.getOrNull(9)?.toBooleanStrictOrNull() ?: false)
         }.getOrNull()
     }
 }
 
 private fun saveSamples(context: Context, samples: List<Sample>) {
     val raw = samples.joinToString(";") { s ->
-        listOf(s.time.toString(), s.level.toString(), s.temp?.toString() ?: "", s.power?.toString() ?: "", s.voltage?.toString() ?: "", s.current?.toString() ?: "", s.screenOn.toString(), s.elapsed.toString(), s.uptime.toString()).joinToString(",")
+        listOf(s.time.toString(), s.level.toString(), s.temp?.toString() ?: "", s.power?.toString() ?: "", s.voltage?.toString() ?: "", s.current?.toString() ?: "", s.screenOn.toString(), s.elapsed.toString(), s.uptime.toString(), s.plugged.toString()).joinToString(",")
     }
     context.getSharedPreferences("battery_history", Context.MODE_PRIVATE).edit().putString("samples", raw).apply()
 }
@@ -477,6 +473,7 @@ private fun readBatterySnapshot(context: Context, intent: Intent? = null): Batte
         BatteryManager.BATTERY_STATUS_NOT_CHARGING -> "Not charging"
         else -> "Unknown"
     }
+    val plugged = (i?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
     val healthCode = i?.getIntExtra(BatteryManager.EXTRA_HEALTH, -1) ?: -1
     val health = when (healthCode) {
         BatteryManager.BATTERY_HEALTH_GOOD -> "Good"
@@ -493,7 +490,7 @@ private fun readBatterySnapshot(context: Context, intent: Intent? = null): Batte
         .filter { it != Int.MIN_VALUE && abs(it) >= 500 }
         .maxByOrNull { abs(it) } ?: Int.MIN_VALUE
     val current = if (raw == Int.MIN_VALUE) null else raw / 1000f
-    return BatterySnapshot(percent, temp, voltage, current, status, health)
+    return BatterySnapshot(percent, temp, voltage, current, status, health, plugged)
 }
 
 private data class BatterySession(val charging: Boolean, val start: Sample, val end: Sample) {
@@ -502,22 +499,100 @@ private data class BatterySession(val charging: Boolean, val start: Sample, val 
 }
 private fun buildSessions(samples: List<Sample>): List<BatterySession> {
     if (samples.size < 2) return emptyList()
+    val ordered = samples.sortedBy { it.time }
     val result = mutableListOf<BatterySession>()
-    var start = samples.first()
+    var start = ordered.first()
     var previous = start
-    var charging = start.level <= samples[1].level
-    for (sample in samples.drop(1)) {
-        val nextCharging = sample.level >= previous.level
-        if (nextCharging != charging && previous.time > start.time) {
+    var charging = start.plugged
+    for (sample in ordered.drop(1)) {
+        // Only Android's physical plugged state starts or ends a charge session.
+        if (sample.plugged != charging && sample.time > start.time) {
             result += BatterySession(charging, start, previous)
-            start = previous
-            charging = nextCharging
+            start = sample
+            charging = sample.plugged
         }
         previous = sample
     }
     if (previous.time > start.time) result += BatterySession(charging, start, previous)
     return result
 }
+private data class AppUsageRow(val label: String, val minutes: Long)
+
+private fun hasUsageAccess(context: Context): Boolean {
+    val ops = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+    val mode = if (Build.VERSION.SDK_INT >= 29) {
+        ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName)
+    } else {
+        @Suppress("DEPRECATION")
+        ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName)
+    }
+    return mode == AppOpsManager.MODE_ALLOWED
+}
+
+private fun readAppUsage(context: Context): List<AppUsageRow> {
+    if (!hasUsageAccess(context)) return emptyList()
+    val manager = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+    val now = System.currentTimeMillis()
+    return manager.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, now - 24L * 60 * 60 * 1000, now)
+        .groupBy { it.packageName }.mapNotNull { (pkg, entries) ->
+            if (pkg == context.packageName) null else {
+                val minutes = entries.sumOf { it.totalTimeInForeground } / 60000L
+                if (minutes <= 0) null else {
+                    val label = runCatching { context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
+                    AppUsageRow(label, minutes)
+                }
+            }
+        }.sortedByDescending { it.minutes }.take(6)
+}
+
+@Composable
+private fun AppUsageSection(context: Context) {
+    var refresh by remember { mutableIntStateOf(0) }
+    val allowed = remember(refresh) { hasUsageAccess(context) }
+    val usage = remember(refresh, allowed) { readAppUsage(context) }
+    CardBox {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("APP USAGE", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Text("LAST 24H", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        }
+        if (!allowed) {
+            Text("Usage access is needed to show which apps were on screen and for how long.", color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
+            Button(onClick = { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }) { Text("Grant Usage access") }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Text("Refresh", color = Purple, fontSize = 11.sp, modifier = Modifier.clickable { refresh++ }.padding(4.dp))
+            }
+            if (usage.isEmpty()) Text("No foreground usage recorded in the last 24 hours.", color = Muted, fontSize = 12.sp)
+            usage.forEach { app ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(app.label, color = Ink, fontSize = 12.sp, maxLines = 1, modifier = Modifier.weight(1f))
+                    Text("${app.minutes / 60}h ${app.minutes % 60}m", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Text("Foreground time only. Android does not provide reliable per-app battery mAh on every device.", color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
+        }
+    }
+}
+
+@Composable
+private fun DrainSection(samples: List<Sample>) {
+    CardBox {
+        Text("DRAIN", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        DrainDetails(samples)
+    }
+}
+
+@Composable
+private fun HistoryTabCard(label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Card(modifier.height(54.dp).clickable { onClick() }, shape = RoundedCornerShape(17.dp),
+        colors = CardDefaults.cardColors(containerColor = if (selected) Purple.copy(alpha = 0.10f) else Color.White),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (selected) 1.dp else 0.dp)) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text(label, color = if (selected) Purple else Ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
 @Composable
 private fun EmptyHistory(message: String) { CardBox { Text(message, color = Muted, fontSize = 13.sp) } }
 @Composable

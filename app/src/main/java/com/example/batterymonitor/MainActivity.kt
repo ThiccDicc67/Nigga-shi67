@@ -31,7 +31,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -250,7 +249,6 @@ private fun BatteryMonitorApp(context: Context) {
     LaunchedEffect(Unit) {
         while (true) {
             battery = readBatterySnapshot(context)
-            val now = System.currentTimeMillis()
             samples = loadSamples(context)
             delay(2_000L)
         }
@@ -261,7 +259,6 @@ private fun BatteryMonitorApp(context: Context) {
             Modifier.fillMaxSize().background(Bg)
                 .statusBarsPadding().navigationBarsPadding()
         ) {
-            // Frosted, translucent header stays below system status icons.
             when (page) {
                 "Dashboard" -> DashboardPage(battery, samples, selectedMetric, { selectedMetric = it }, range, { range = it }, drainMode, { drainMode = it }, tileTwo, { tileTwo = it }) { app -> selectedApp = app; page = "App details" }
                 "History" -> HistoryPage(samples, historyTab, { historyTab = it })
@@ -394,8 +391,12 @@ private fun ColumnScope.SettingsPage(b: BatterySnapshot) {
             Text("Power is calculated from current × voltage. Android may not expose live electrical readings on every device. The app will not fabricate them.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
         }
         CardBox {
+            Text("Background tracking", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text("A small ongoing notification keeps screen-on and screen-off drain tracking active. Allow notifications so Android can show the monitoring status.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
+        }
+        CardBox {
             Text("Local history", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-            Text("Drain and session summaries use readings recorded while monitoring is active.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
+            Text("Battery samples and app-usage estimates stay on this device. Screen-off history starts from this version.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
         }
     }
 }

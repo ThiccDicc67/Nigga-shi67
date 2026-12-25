@@ -15,3 +15,6 @@ Push to `main` or run **Actions → Build Android APK → Run workflow**. The wo
 Historical chart logging is not implemented yet, so the history panels intentionally show an empty state rather than fabricated readings. Current and power readings depend on what the Android device exposes; some devices return unavailable or zero values.
 
 The app does not request network, location, accessibility, or device-admin permissions and does not transmit battery data.
+
+
+Latest build includes scroll-collapsing page headings, app usage details, and screen-state tracking.

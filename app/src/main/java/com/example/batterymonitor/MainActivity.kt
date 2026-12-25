@@ -283,6 +283,14 @@ private fun BatteryMonitorApp(context: Context) {
 }
 
 @Composable
+private fun PageHeading(title: String) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp)) {
+        Text("BATTERY MONITOR", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+        Text(title, color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
 private fun NavItem(label: String, selected: Boolean, onClick: () -> Unit) {
     Column(
         Modifier.clickable { onClick() }.padding(horizontal = 18.dp, vertical = 7.dp),
@@ -572,13 +580,20 @@ private fun saveSamples(context: Context, samples: List<Sample>) {
     context.getSharedPreferences("battery_history", Context.MODE_PRIVATE).edit().putString("samples", raw).apply()
 }
 
+private fun readSysfsLong(paths: List<String>): Pair<Long, String>? {
+    for (path in paths) {
+        val value = runCatching { File(path).readText().trim().toLongOrNull() }.getOrNull()
+        if (value != null && value != 0L) return value to path
+    }
+    return null
+}
+
 private fun readBatterySnapshot(context: Context, intent: Intent? = null): BatterySnapshot {
     val i = intent ?: context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
     val level = i?.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) ?: 0
     val scale = i?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
     val percent = if (scale > 0) (level * 100) / scale else 0
     val temp = i?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1)?.takeIf { it >= 0 }?.div(10f)
-    val voltage = i?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1)?.takeIf { it > 0 }?.div(1000f)
     val statusCode = i?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
     val status = when (statusCode) {
         BatteryManager.BATTERY_STATUS_CHARGING -> "Charging"
@@ -597,13 +612,43 @@ private fun readBatterySnapshot(context: Context, intent: Intent? = null): Batte
         BatteryManager.BATTERY_HEALTH_COLD -> "Cold"
         else -> "Unknown"
     }
+
     val manager = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+    val voltageExtra = i?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1)?.takeIf { it > 0 }?.div(1000f)
+    val chargeCounter = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
+    val energyCounter = manager.getLongProperty(BatteryManager.BATTERY_PROPERTY_ENERGY_COUNTER)
+    val voltageFromEnergy = if (chargeCounter > 0 && energyCounter > 0L) {
+        (energyCounter.toDouble() / chargeCounter.toDouble() / 1000.0).toFloat().takeIf { it in 2.0f..6.0f }
+    } else null
+    val voltageSysfs = readSysfsLong(listOf(
+        "/sys/class/power_supply/battery/voltage_now",
+        "/sys/class/power_supply/bms/voltage_now"
+    ))?.first?.let { raw ->
+        when {
+            abs(raw) >= 100_000L -> raw / 1_000_000f
+            abs(raw) >= 1_000L -> raw / 1_000f
+            else -> raw.toFloat()
+        }
+    }?.takeIf { it in 2.0f..6.0f }
+    val voltage = voltageExtra ?: voltageFromEnergy ?: voltageSysfs
+
     val now = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
     val average = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE)
-    val raw = listOf(now, average)
-        .filter { it != Int.MIN_VALUE && abs(it) >= 500 }
-        .maxByOrNull { abs(it) } ?: Int.MIN_VALUE
-    val current = if (raw == Int.MIN_VALUE) null else raw / 1000f
+    val sysfsCurrent = readSysfsLong(listOf(
+        "/sys/class/power_supply/battery/current_now",
+        "/sys/class/power_supply/bms/current_now",
+        "/sys/class/power_supply/battery/current_avg",
+        "/sys/class/power_supply/bms/current_avg"
+    ))?.first
+    fun toMilliAmps(raw: Long): Float? {
+        if (raw == Long.MIN_VALUE || raw == 0L) return null
+        val ma = raw / 1000f // Linux power_supply current attributes are in microamps.
+        return ma.takeIf { abs(it) >= 5f && abs(it) <= 10_000f }
+    }
+    val current = sysfsCurrent?.let(::toMilliAmps)
+        ?: listOf(now, average).firstNotNullOfOrNull { raw ->
+            if (raw == Int.MIN_VALUE) null else toMilliAmps(raw.toLong())
+        }
     return BatterySnapshot(percent, temp, voltage, current, status, health, plugged)
 }
 
@@ -919,37 +964,68 @@ private fun SessionCard(session: BatterySession) {
     }
 }
 @Composable
+private fun DrainMetricCard(title: String, duration: Long, used: Int, rate: String, accent: Color) {
+    CardBox(Modifier.weight(1f)) {
+        Text(title, color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
+        Text(timeLabel(duration), color = Ink, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+        Text("$used% battery", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Text(rate, color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
 private fun DrainDetails(samples: List<Sample>) {
-    val pairs = samples.takeLast(2880).zipWithNext()
-    val screen = pairs.filter { it.first.screenOn && it.second.screenOn }
-    val off = pairs.filter { !it.first.screenOn && !it.second.screenOn }
-    fun ms(list: List<Pair<Sample,Sample>>) = list.sumOf { (a,b) -> (b.time-a.time).coerceAtLeast(0L) }
-    fun pct(list: List<Pair<Sample,Sample>>) = list.sumOf { (a,b) -> (a.level-b.level).coerceAtLeast(0) }
-    fun rate(list: List<Pair<Sample,Sample>>): String {
-        val elapsed = ms(list)
-        return if (elapsed < 60000L) "Learning…" else String.format(Locale.US, "%.2f%%/hr", pct(list) * 3600000f / elapsed)
+    val pairs = samples.takeLast(2880).sortedBy { it.time }.zipWithNext()
+    // The first sample's screen state describes the interval up to the next transition sample.
+    val screen = pairs.filter { it.first.screenOn }
+    val off = pairs.filter { !it.first.screenOn }
+    fun duration(list: List<Pair<Sample, Sample>>) = list.sumOf { (a, b) -> (b.time - a.time).coerceAtLeast(0L) }
+    fun used(list: List<Pair<Sample, Sample>>) = list.sumOf { (a, b) -> (a.level - b.level).coerceAtLeast(0) }
+    fun rate(list: List<Pair<Sample, Sample>>): String {
+        val elapsed = duration(list)
+        return if (elapsed < 60_000L) "Learning…" else String.format(Locale.US, "%.2f%% / hr", used(list) * 3_600_000f / elapsed)
     }
-    val onMs = ms(screen); val offMs = ms(off); val totalMs = onMs + offMs
-    val onPct = pct(screen); val offPct = pct(off); val totalPct = onPct + offPct
-    @Composable fun row(title: String, elapsed: Long, used: Int, drain: String) {
-        Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-            Text(title, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-            Text("Time ${elapsed/3600000L}h ${(elapsed/60000L)%60}m  ·  Battery $used%  ·  $drain", color = Muted, fontSize = 12.sp)
+    val onMs = duration(screen)
+    val offMs = duration(off)
+    val onPct = used(screen)
+    val offPct = used(off)
+    val totalMs = onMs + offMs
+    val totalPct = onPct + offPct
+    val sleep = off.sumOf { (a, b) ->
+        ((b.elapsed - a.elapsed) - (b.uptime - a.uptime)).coerceAtLeast(0L)
+    }.coerceAtMost(offMs)
+    val awake = (offMs - sleep).coerceAtLeast(0L)
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            DrainMetricCard("SCREEN ON", onMs, onPct, rate(screen), Purple)
+            DrainMetricCard("SCREEN OFF", offMs, offPct, rate(off), Blue)
         }
+        CardBox {
+            Text("COMBINED AVERAGE", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column {
+                    Text(timeLabel(totalMs), color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text("$totalPct% battery used", color = Muted, fontSize = 11.sp)
+                }
+                Text(if (totalMs < 60_000L) "Learning…" else String.format(Locale.US, "%.2f%% / hr", totalPct * 3_600_000f / totalMs),
+                    color = Green, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        CardBox {
+            Text("SCREEN-OFF BREAKDOWN", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text("Deep sleep", color = Muted, fontSize = 10.sp)
+                    Text(timeLabel(sleep), color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text("Held awake", color = Muted, fontSize = 10.sp)
+                    Text(timeLabel(awake), color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            if (offMs == 0L) Text("Screen-off data starts recording when the screen next turns off.", color = Muted, fontSize = 10.sp)
+        }
+        Text("App drain is attributed only during foreground intervals with battery samples. Screen-off drain remains a device-wide total.", color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
     }
-    row("Screen-on drain", onMs, onPct, rate(screen))
-    Divider(color = Bg)
-    row("Screen-off drain", offMs, offPct, rate(off))
-    Divider(color = Bg)
-    row("Combined average", totalMs, totalPct, if (totalMs < 60000L) "Learning…" else String.format(Locale.US, "%.2f%%/hr", totalPct*3600000f/totalMs))
-    val sleep = pairs.filter { !it.first.screenOn && !it.second.screenOn }.sumOf { (a,b) ->
-        ((b.elapsed-a.elapsed)-(b.uptime-a.uptime)).coerceAtLeast(0L)
-    }
-    val offAwake = (offMs-sleep).coerceAtLeast(0L)
-    Divider(color = Bg)
-    Text("Screen-off breakdown", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-    Text("Deep sleep: ${sleep/3600000L}h ${(sleep/60000L)%60}m", color = Muted, fontSize = 12.sp)
-    Text("Held awake: ${offAwake/3600000L}h ${(offAwake/60000L)%60}m", color = Muted, fontSize = 12.sp)
-    Spacer(Modifier.height(6.dp))
-    Text("Estimates from samples recorded while the app is active. Android can suspend monitoring in deep sleep; gaps are not treated as measured drain.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
 }

@@ -77,7 +77,8 @@ data class BatterySnapshot(
     val currentMa: Float? = null,
     val status: String = "Unknown",
     val health: String = "Unknown",
-    val plugged: Boolean = false
+    val plugged: Boolean = false,
+    val energyNwh: Long? = null
 ) {
     val powerW: Float?
         get() = if (currentMa != null && voltageV != null) abs(currentMa) * voltageV / 1000f else null
@@ -93,7 +94,8 @@ data class Sample(
     val screenOn: Boolean = true,
     val elapsed: Long = time,
     val uptime: Long = time,
-    val plugged: Boolean? = null
+    val plugged: Boolean? = null,
+    val energyNwh: Long? = null
 )
 
 
@@ -109,7 +111,7 @@ class BatteryEventReceiver : BroadcastReceiver() {
         if (previous != null && previous.plugged == pluggedNow && now - previous.time < 5_000L) return
         val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val sample = Sample(now, snapshot.level, snapshot.temperatureC, snapshot.powerW, snapshot.voltageV,
-            snapshot.currentMa, power.isInteractive, SystemClock.elapsedRealtime(), SystemClock.uptimeMillis(), pluggedNow)
+            snapshot.currentMa, power.isInteractive, SystemClock.elapsedRealtime(), SystemClock.uptimeMillis(), pluggedNow, snapshot.energyNwh)
         saveSamples(context, (history + sample).takeLast(2880))
     }
 }
@@ -186,7 +188,7 @@ class BatteryTrackingService : Service() {
         if (!force && previous != null && now - previous.time < 25_000L) return
         val snapshot = readBatterySnapshot(this)
         val sample = Sample(now, snapshot.level, snapshot.temperatureC, snapshot.powerW, snapshot.voltageV,
-            snapshot.currentMa, screenOn, SystemClock.elapsedRealtime(), SystemClock.uptimeMillis(), snapshot.plugged)
+            snapshot.currentMa, screenOn, SystemClock.elapsedRealtime(), SystemClock.uptimeMillis(), snapshot.plugged, snapshot.energyNwh)
         saveSamples(this, (history + sample).takeLast(2880))
     }
 
@@ -234,7 +236,7 @@ private fun BatteryMonitorApp(context: Context) {
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, intent: Intent?) {
-                if (intent?.action == Intent.ACTION_BATTERY_CHANGED) battery = readBatterySnapshot(context, intent)
+                if (intent?.action == Intent.ACTION_BATTERY_CHANGED) battery = enrichBatterySnapshot(readBatterySnapshot(context, intent), samples.lastOrNull(), System.currentTimeMillis())
             }
         }
         val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
@@ -249,8 +251,8 @@ private fun BatteryMonitorApp(context: Context) {
 
     LaunchedEffect(Unit) {
         while (true) {
-            battery = readBatterySnapshot(context)
             samples = loadSamples(context)
+            battery = enrichBatterySnapshot(readBatterySnapshot(context), samples.lastOrNull(), System.currentTimeMillis())
             delay(2_000L)
         }
     }
@@ -570,16 +572,35 @@ private fun loadSamples(context: Context): List<Sample> {
         if (p.size < 6) null else runCatching {
             val t = p[0].toLong()
             Sample(t, p[1].toInt(), p[2].toFloatOrNull(), p[3].toFloatOrNull(), p[4].toFloatOrNull(), p[5].toFloatOrNull(),
-                p.getOrNull(6)?.toBooleanStrictOrNull() ?: true, p.getOrNull(7)?.toLongOrNull() ?: t, p.getOrNull(8)?.toLongOrNull() ?: t, p.getOrNull(9)?.toBooleanStrictOrNull())
+                p.getOrNull(6)?.toBooleanStrictOrNull() ?: true, p.getOrNull(7)?.toLongOrNull() ?: t, p.getOrNull(8)?.toLongOrNull() ?: t,
+                p.getOrNull(9)?.toBooleanStrictOrNull(), p.getOrNull(10)?.toLongOrNull())
         }.getOrNull()
     }
 }
 
 private fun saveSamples(context: Context, samples: List<Sample>) {
     val raw = samples.joinToString(";") { s ->
-        listOf(s.time.toString(), s.level.toString(), s.temp?.toString() ?: "", s.power?.toString() ?: "", s.voltage?.toString() ?: "", s.current?.toString() ?: "", s.screenOn.toString(), s.elapsed.toString(), s.uptime.toString(), s.plugged.toString()).joinToString(",")
+        listOf(s.time.toString(), s.level.toString(), s.temp?.toString() ?: "", s.power?.toString() ?: "", s.voltage?.toString() ?: "", s.current?.toString() ?: "", s.screenOn.toString(), s.elapsed.toString(), s.uptime.toString(), s.plugged.toString(), s.energyNwh?.toString() ?: "").joinToString(",")
     }
     context.getSharedPreferences("battery_history", Context.MODE_PRIVATE).edit().putString("samples", raw).apply()
+}
+
+private fun energyDerivedCurrent(previous: Sample?, current: BatterySnapshot, now: Long): Float? {
+    val before = previous?.energyNwh ?: return null
+    val after = current.energyNwh ?: return null
+    val voltage = current.voltageV ?: return null
+    val elapsedMs = now - previous.time
+    if (elapsedMs !in 5_000L..600_000L) return null
+    val hours = elapsedMs / 3_600_000f
+    val powerW = (after - before) / 1_000_000_000f / hours
+    val ma = powerW * 1000f / voltage
+    return ma.takeIf { abs(it) in 5f..10_000f }
+}
+
+private fun enrichBatterySnapshot(snapshot: BatterySnapshot, previous: Sample?, now: Long): BatterySnapshot {
+    if (snapshot.currentMa != null) return snapshot
+    val derived = energyDerivedCurrent(previous, snapshot, now) ?: return snapshot
+    return snapshot.copy(currentMa = derived)
 }
 
 private fun readSysfsLong(paths: List<String>): Pair<Long, String>? {
@@ -619,6 +640,7 @@ private fun readBatterySnapshot(context: Context, intent: Intent? = null): Batte
     val voltageExtra = i?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1)?.takeIf { it > 0 }?.div(1000f)
     val chargeCounter = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
     val energyCounter = manager.getLongProperty(BatteryManager.BATTERY_PROPERTY_ENERGY_COUNTER)
+    val energyNwh = energyCounter.takeIf { it > 0L }
     val voltageFromEnergy = if (chargeCounter > 0 && energyCounter > 0L) {
         (energyCounter.toDouble() / chargeCounter.toDouble() / 1000.0).toFloat().takeIf { it in 2.0f..6.0f }
     } else null
@@ -651,7 +673,7 @@ private fun readBatterySnapshot(context: Context, intent: Intent? = null): Batte
         ?: listOf(now, average).firstNotNullOfOrNull { raw ->
             if (raw == Int.MIN_VALUE) null else toMilliAmps(raw.toLong())
         }
-    return BatterySnapshot(percent, temp, voltage, current, status, health, plugged)
+    return BatterySnapshot(percent, temp, voltage, current, status, health, plugged, energyNwh)
 }
 
 private data class BatterySession(val charging: Boolean, val start: Sample, val end: Sample) {

@@ -631,7 +631,20 @@ private fun buildSessions(samples: List<Sample>): List<BatterySession> {
     if (previous.time > start.time) result += BatterySession(charging, start, previous)
     return result
 }
-private data class AppUsageRow(val label: String, val minutes: Long)
+private data class UsageSlice(val start: Long, val end: Long) {
+    val duration: Long get() = (end - start).coerceAtLeast(0L)
+}
+private data class AppUsageRow(
+    val packageName: String,
+    val label: String,
+    val foregroundMs: Long,
+    val launches: Int,
+    val estimatedDrainPct: Float?,
+    val drainPerHour: Float?,
+    val estimatedMah: Float?,
+    val estimatedMa: Float?,
+    val slices: List<UsageSlice>
+)
 
 private fun hasUsageAccess(context: Context): Boolean {
     val ops = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
@@ -644,48 +657,226 @@ private fun hasUsageAccess(context: Context): Boolean {
     return mode == AppOpsManager.MODE_ALLOWED
 }
 
-private fun readAppUsage(context: Context): List<AppUsageRow> {
+private fun currentUsageSessionStart(samples: List<Sample>, plugged: Boolean): Long {
+    val ordered = samples.sortedBy { it.time }
+    val transition = ordered.indices.lastOrNull { index ->
+        index > 0 && ordered[index].plugged != null && ordered[index - 1].plugged != null &&
+            ordered[index].plugged == plugged && ordered[index - 1].plugged != plugged
+    }
+    return transition?.let { ordered[it].time }
+        ?: max(System.currentTimeMillis() - 24L * 60 * 60 * 1000, ordered.firstOrNull()?.time ?: 0L)
+}
+
+private fun readAppUsage(context: Context, startTime: Long, samples: List<Sample>): List<AppUsageRow> {
     if (!hasUsageAccess(context)) return emptyList()
+    val endTime = System.currentTimeMillis()
     val manager = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-    val now = System.currentTimeMillis()
-    return manager.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, now - 24L * 60 * 60 * 1000, now)
-        .groupBy { it.packageName }.mapNotNull { (pkg, entries) ->
-            if (pkg == context.packageName) null else {
-                val minutes = entries.sumOf { it.totalTimeInForeground } / 60000L
-                if (minutes <= 0) null else {
-                    val label = runCatching { context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
-                    AppUsageRow(label, minutes)
+    val events = manager.queryEvents(startTime, endTime)
+    val slices = linkedMapOf<String, MutableList<UsageSlice>>()
+    val launches = mutableMapOf<String, Int>()
+    var activePackage: String? = null
+    var activeStart = 0L
+    fun closeActive(at: Long) {
+        val pkg = activePackage ?: return
+        if (at > activeStart) slices.getOrPut(pkg) { mutableListOf() }.add(UsageSlice(activeStart, at))
+        activePackage = null
+        activeStart = 0L
+    }
+    val event = UsageEvents.Event()
+    while (events.hasNextEvent()) {
+        events.getNextEvent(event)
+        val pkg = event.packageName ?: continue
+        val time = event.timeStamp
+        val foreground = event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND ||
+            (Build.VERSION.SDK_INT >= 29 && event.eventType == UsageEvents.Event.ACTIVITY_RESUMED)
+        val background = event.eventType == UsageEvents.Event.MOVE_TO_BACKGROUND ||
+            (Build.VERSION.SDK_INT >= 29 && (event.eventType == UsageEvents.Event.ACTIVITY_PAUSED || event.eventType == UsageEvents.Event.ACTIVITY_STOPPED))
+        if (foreground) {
+            if (activePackage != null) closeActive(time)
+            activePackage = pkg
+            activeStart = time
+            launches[pkg] = (launches[pkg] ?: 0) + 1
+        } else if (background && activePackage == pkg) {
+            closeActive(time)
+        }
+    }
+    closeActive(endTime)
+
+    val drainByPackage = mutableMapOf<String, Float>()
+    val orderedSamples = samples.sortedBy { it.time }
+    orderedSamples.zipWithNext().forEach { (a, b) ->
+        val gap = b.time - a.time
+        if (a.time >= startTime && gap in 1..180_000L && a.screenOn && b.screenOn) {
+            val midpoint = a.time + gap / 2
+            val owner = slices.entries.firstOrNull { (_, intervals) ->
+                intervals.any { midpoint >= it.start && midpoint <= it.end }
+            }?.key
+            if (owner != null) {
+                val used = (a.level - b.level).coerceAtLeast(0).toFloat()
+                if (used > 0f) drainByPackage[owner] = (drainByPackage[owner] ?: 0f) + used
+            }
+        }
+    }
+
+    val battery = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+    val chargeCounter = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
+    val level = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(1, 100)
+    val capacityMah = if (chargeCounter > 0) (chargeCounter / 1000f) * 100f / level else null
+
+    return slices.mapNotNull { (pkg, intervals) ->
+        val total = intervals.sumOf { it.duration }
+        if (total <= 0L || pkg == context.packageName) null else {
+            val drain = drainByPackage[pkg]?.takeIf { it > 0f }
+            val hours = total / 3_600_000f
+            val rate = drain?.div(hours)
+            val mah = if (drain != null && capacityMah != null) drain * capacityMah / 100f else null
+            val equivalentMa = if (mah != null && hours > 0f) mah / hours else null
+            val label = runCatching {
+                context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(pkg, 0)).toString()
+            }.getOrDefault(pkg.substringAfterLast('.'))
+            AppUsageRow(pkg, label, total, launches[pkg] ?: 0, drain, rate, mah, equivalentMa, intervals.sortedByDescending { it.end })
+        }
+    }.sortedWith(compareByDescending<AppUsageRow> { it.estimatedDrainPct ?: -1f }.thenByDescending { it.foregroundMs }).take(20)
+}
+
+private fun appIconBitmap(context: Context, packageName: String): androidx.compose.ui.graphics.ImageBitmap? = runCatching {
+    val drawable = context.packageManager.getApplicationIcon(packageName)
+    val bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
+    val canvas = AndroidCanvas(bitmap)
+    drawable.setBounds(0, 0, 96, 96)
+    drawable.draw(canvas)
+    bitmap.asImageBitmap()
+}.getOrNull()
+
+@Composable
+private fun AppIcon(context: Context, packageName: String, modifier: Modifier = Modifier) {
+    val bitmap = remember(packageName) { appIconBitmap(context, packageName) }
+    if (bitmap != null) {
+        Image(bitmap, contentDescription = null, modifier = modifier.clip(RoundedCornerShape(13.dp)))
+    } else {
+        Box(modifier.background(Bg, RoundedCornerShape(13.dp)), contentAlignment = Alignment.Center) {
+            Text("APP", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+private fun timeLabel(ms: Long): String {
+    val mins = ms.coerceAtLeast(0L) / 60_000L
+    return if (mins >= 60) "\${mins / 60}h \${mins % 60}m" else "\${mins}m"
+}
+private fun timeOfDay(ms: Long): String =
+    java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(ms))
+
+@Composable
+private fun AppUsageSection(context: Context, samples: List<Sample>, plugged: Boolean, onAppClick: (AppUsageRow) -> Unit) {
+    val sessionStart = currentUsageSessionStart(samples, plugged)
+    var refresh by remember { mutableIntStateOf(0) }
+    LaunchedEffect(sessionStart) {
+        while (true) {
+            delay(15_000L)
+            refresh++
+        }
+    }
+    val allowed = remember(refresh) { hasUsageAccess(context) }
+    val usage = remember(refresh, sessionStart) {
+        if (allowed) readAppUsage(context, sessionStart, samples) else emptyList()
+    }
+    val totalTime = usage.sumOf { it.foregroundMs }
+    CardBox(roomy = true) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("APP USAGE", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Text(if (plugged) "SINCE PLUG-IN" else "SINCE UNPLUG", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+        }
+        if (!allowed) {
+            Text("Usage access is needed to show app names, icons, screen time and launches.", color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
+            Button(onClick = { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }) {
+                Text("Grant Usage access")
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Total foreground time", color = Muted, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                Text(timeLabel(totalTime), color = Ink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+            if (usage.isEmpty()) {
+                Text("No app activity recorded in this battery session yet.", color = Muted, fontSize = 12.sp)
+            } else {
+                usage.forEachIndexed { index, app ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onAppClick(app) }.padding(vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(11.dp)
+                    ) {
+                        AppIcon(context, app.packageName, Modifier.size(39.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(app.label, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Text("\${timeLabel(app.foregroundMs)}  ·  \${app.launches} launches", color = Muted, fontSize = 10.sp)
+                        }
+                        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(app.estimatedDrainPct?.let { String.format(Locale.US, "%.1f%%", it) } ?: "—", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            Text(app.drainPerHour?.let { String.format(Locale.US, "%.1f%%/h", it) } ?: "Drain/h —", color = Muted, fontSize = 10.sp)
+                        }
+                        Text("›", color = Muted, fontSize = 20.sp)
+                    }
+                    if (index != usage.lastIndex) Divider(color = Bg, thickness = 1.dp)
                 }
             }
-        }.sortedByDescending { it.minutes }.take(6)
+            Text("App drain is estimated from battery drops sampled while each app was in the foreground.", color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
+        }
+    }
 }
 
 @Composable
-private fun AppUsageSection(context: Context) {
-    var refresh by remember { mutableIntStateOf(0) }
-    val allowed = remember(refresh) { hasUsageAccess(context) }
-    val usage = remember(refresh, allowed) { readAppUsage(context) }
-    CardBox(roomy = true) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("APP USAGE", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            Text("LAST 24H", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-        }
-        if (!allowed) {
-            Text("Usage access is needed to show which apps were on screen and for how long.", color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
-            Button(onClick = { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }) { Text("Grant Usage access") }
-            Text("After returning from Settings, tap here to check again.", color = Purple, fontSize = 11.sp, modifier = Modifier.clickable { refresh++ }.padding(4.dp))
-        } else {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Text("Refresh", color = Purple, fontSize = 11.sp, modifier = Modifier.clickable { refresh++ }.padding(4.dp))
+private fun ColumnScope.AppDetailsPage(app: AppUsageRow, samples: List<Sample>, onBack: () -> Unit) {
+    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        PageHeading("App details")
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            val context = LocalContext.current
+            AppIcon(context, app.packageName, Modifier.size(56.dp))
+            Column(Modifier.weight(1f)) {
+                Text(app.label, color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("Foreground activity", color = Muted, fontSize = 12.sp)
             }
-            if (usage.isEmpty()) Text("No foreground usage recorded in the last 24 hours.", color = Muted, fontSize = 12.sp)
-            usage.forEach { app ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(app.label, color = Ink, fontSize = 12.sp, maxLines = 1, modifier = Modifier.weight(1f))
-                    Text("${app.minutes / 60}h ${app.minutes % 60}m", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Text("‹ Back", color = Purple, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { onBack() }.padding(6.dp))
+        }
+        CardBox(roomy = true) {
+            Text("ESTIMATED BATTERY USE", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
+            Text(app.estimatedDrainPct?.let { String.format(Locale.US, "%.2f%%", it) } ?: "Not enough samples", color = Ink, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Column {
+                    Text("Drain / hour", color = Muted, fontSize = 10.sp)
+                    Text(app.drainPerHour?.let { String.format(Locale.US, "%.2f%%/h", it) } ?: "Unavailable", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text("Estimated mAh", color = Muted, fontSize = 10.sp)
+                    Text(app.estimatedMah?.let { String.format(Locale.US, "%.1f mAh", it) } ?: "Unavailable", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
-            Text("Foreground time only. Android does not provide reliable per-app battery mAh on every device.", color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
+            Divider(color = Bg)
+            Text("Estimated average draw: \${app.estimatedMa?.let { String.format(Locale.US, "%.0f mA", it) } ?: "Unavailable"}", color = Muted, fontSize = 12.sp)
+            Text("These are estimates from sampled battery-level drops during this app's foreground time, not a direct per-app current sensor.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
+        }
+        CardBox(roomy = true) {
+            Text("USAGE", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Column {
+                    Text("Screen time", color = Muted, fontSize = 10.sp)
+                    Text(timeLabel(app.foregroundMs), color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text("Launches", color = Muted, fontSize = 10.sp)
+                    Text("\${app.launches}", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        CardBox(roomy = true) {
+            Text("RECENT ACTIVITY", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            if (app.slices.isEmpty()) Text("No activity timeline available.", color = Muted, fontSize = 12.sp)
+            app.slices.take(8).forEach { slice ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(timeOfDay(slice.start), color = Muted, fontSize = 12.sp)
+                    Text(timeLabel(slice.duration), color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
         }
     }
 }

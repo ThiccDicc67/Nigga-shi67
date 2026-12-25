@@ -8,6 +8,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.view.View
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
@@ -71,6 +72,10 @@ class MainActivity : ComponentActivity() {
         window.statusBarColor = android.graphics.Color.TRANSPARENT
         window.navigationBarColor = android.graphics.Color.TRANSPARENT
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        if (Build.VERSION.SDK_INT >= 31) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+            window.attributes = window.attributes.apply { blurBehindRadius = 48 }
+        }
         setContent { BatteryMonitorApp(this) }
     }
 }
@@ -83,6 +88,8 @@ private fun BatteryMonitorApp(context: Context) {
     var selectedMetric by remember { mutableStateOf("Temperature") }
     var range by remember { mutableStateOf("30m") }
     var showVoltage by remember { mutableStateOf(false) }
+    var tileOne by remember { mutableStateOf("Temperature") }
+    var tileTwo by remember { mutableStateOf("Power") }
 
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
@@ -133,7 +140,7 @@ private fun BatteryMonitorApp(context: Context) {
             when (page) {
                 "Dashboard" -> DashboardPage(
                     battery, samples, selectedMetric, { selectedMetric = it }, range, { range = it },
-                    showVoltage
+                    showVoltage, tileOne, { tileOne = it }, tileTwo, { tileTwo = it }
                 )
                 "History" -> HistoryPage(samples, range, { range = it })
                 else -> SettingsPage(showVoltage, { showVoltage = it }, battery)
@@ -167,7 +174,8 @@ private fun NavItem(label: String, selected: Boolean, onClick: () -> Unit) {
 @Composable
 private fun ColumnScope.DashboardPage(
     b: BatterySnapshot, samples: List<Sample>, metric: String, onMetric: (String) -> Unit,
-    range: String, onRange: (String) -> Unit, showVoltage: Boolean
+    range: String, onRange: (String) -> Unit, showVoltage: Boolean,
+    tileOne: String, onTileOne: (String) -> Unit, tileTwo: String, onTileTwo: (String) -> Unit
 ) {
     LazyColumn(
         Modifier.weight(1f).fillMaxWidth(),
@@ -196,15 +204,8 @@ private fun ColumnScope.DashboardPage(
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                MetricTile("Temperature", b.temperatureC?.let { String.format(Locale.US, "%.1f °C", it) } ?: "Unavailable", Purple, Modifier.weight(1f))
-                MetricTile("Power", b.powerW?.let { String.format(Locale.US, "%.2f W", it) } ?: "Unavailable", Blue, Modifier.weight(1f))
-            }
-        }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                MetricTile("Current", b.currentMa?.let { String.format(Locale.US, "%.0f mA", it) } ?: "Not reported", Blue, Modifier.weight(1f))
-                if (showVoltage) MetricTile("Voltage", b.voltageV?.let { String.format(Locale.US, "%.2f V", it) } ?: "Unavailable", Purple, Modifier.weight(1f))
-                else MetricTile("Status", b.status, Green, Modifier.weight(1f))
+                MetricTileSelector(tileOne, onTileOne, b, samples, showVoltage, Purple, Modifier.weight(1f))
+                MetricTileSelector(tileTwo, onTileTwo, b, samples, showVoltage, Blue, Modifier.weight(1f))
             }
         }
         item {
@@ -217,15 +218,17 @@ private fun ColumnScope.DashboardPage(
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ChoiceChip("Temperature", metric == "Temperature") { onMetric("Temperature") }
-                    ChoiceChip("Watts", metric == "Watts") { onMetric("Watts") }
+                    ChoiceChip("Watts", metric == "Power") { onMetric("Power") }
+                    ChoiceChip("Current", metric == "Current") { onMetric("Current") }
+                    ChoiceChip("Voltage", metric == "Voltage") { onMetric("Voltage") }
                 }
                 Spacer(Modifier.height(12.dp))
                 RangePicker(range, onRange)
                 Spacer(Modifier.height(12.dp))
-                val values = filtered(samples, range).mapNotNull { s -> if (metric == "Temperature") s.temp else s.power }
+                val values = filtered(samples, range).mapNotNull { s -> when (metric) { "Temperature" -> s.temp; "Power" -> s.power; "Current" -> s.current; "Voltage" -> s.voltage; else -> null } }
                 TrendGraph(values, if (metric == "Temperature") Purple else Blue)
                 Spacer(Modifier.height(8.dp))
-                StatsLine(values, if (metric == "Temperature") "°C" else "W")
+                StatsLine(values, when (metric) { "Temperature" -> "°C"; "Current" -> "mA"; "Voltage" -> "V"; else -> "W" })
             }
         }
         item {
@@ -294,6 +297,44 @@ private fun CardBox(content: @Composable ColumnScope.() -> Unit) {
         colors = CardDefaults.cardColors(containerColor = Color.White),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) { Column(Modifier.padding(18.dp), content = content) }
+}
+
+@Composable
+private fun MetricTileSelector(
+    selected: String, onSelected: (String) -> Unit, b: BatterySnapshot,
+    samples: List<Sample>, showVoltage: Boolean, accent: Color, modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val options = listOf("Temperature", "Power", "Current", "Remaining time", "Battery level") +
+        if (showVoltage) listOf("Voltage") else emptyList()
+    val value = when (selected) {
+        "Temperature" -> b.temperatureC?.let { String.format(Locale.US, "%.1f °C", it) } ?: "Unavailable"
+        "Power" -> b.powerW?.let { String.format(Locale.US, "%.2f W", it) } ?: "Unavailable"
+        "Current" -> b.currentMa?.let { String.format(Locale.US, "%.0f mA", it) } ?: "Not reported"
+        "Voltage" -> b.voltageV?.let { String.format(Locale.US, "%.2f V", it) } ?: "Unavailable"
+        "Remaining time" -> remainingTime(samples, b)
+        "Battery level" -> "${b.level}%"
+        else -> "Unavailable"
+    }
+    Card(modifier, shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+        Column(Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(selected, color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1)
+                Box {
+                    Text("⌄", color = accent, fontSize = 19.sp, modifier = Modifier.clickable { expanded = true }.padding(horizontal = 4.dp))
+                    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                        options.forEach { option ->
+                            DropdownMenuItem(text = { Text(option) }, onClick = { onSelected(option); expanded = false })
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(value, color = Ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Spacer(Modifier.height(9.dp))
+            Box(Modifier.fillMaxWidth().height(3.dp).background(accent, CircleShape))
+        }
+    }
 }
 
 @Composable
@@ -452,8 +493,8 @@ private fun readBatterySnapshot(context: Context, intent: Intent? = null): Batte
     val now = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
     val average = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE)
     val raw = when {
-        now != Int.MIN_VALUE && abs(now) >= 5000 -> now
-        average != Int.MIN_VALUE && abs(average) >= 5000 -> average
+        now != Int.MIN_VALUE && abs(now) >= 500 -> now
+        average != Int.MIN_VALUE && abs(average) >= 500 -> average
         else -> Int.MIN_VALUE
     }
     val current = if (raw == Int.MIN_VALUE) null else raw / 1000f

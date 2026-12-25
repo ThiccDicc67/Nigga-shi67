@@ -858,11 +858,11 @@ private fun readAppUsage(context: Context, startTime: Long, samples: List<Sample
             }
             AppUsageRow(pkg, label, total, launches[pkg] ?: 0, drain, rate, mah, equivalentMa,
                 intervals.sortedByDescending { it.end }, stats?.totalTimeVisible ?: total,
-                0L, bucket,
+                stats?.totalTimeForegroundServiceUsed ?: 0L, bucket,
                 stats?.lastTimeUsed ?: intervals.maxOfOrNull { it.end } ?: 0L,
                 category, pkgInfo?.firstInstallTime ?: 0L, pkgInfo?.lastUpdateTime ?: 0L,
-                networkBytes?.getOrNull(info?.uid ?: -1)?.wifi,
-                networkBytes?.getOrNull(info?.uid ?: -1)?.mobile)
+                networkBytes?.get(info?.uid ?: -1)?.wifi,
+                networkBytes?.get(info?.uid ?: -1)?.mobile)
         }
     }.sortedWith(compareByDescending<AppUsageRow> { it.estimatedDrainPct ?: -1f }.thenByDescending { it.foregroundMs }).take(20)
 }

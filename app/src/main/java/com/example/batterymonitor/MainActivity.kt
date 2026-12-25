@@ -4,6 +4,18 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.app.PendingIntent
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.graphics.Bitmap
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.drawable.Drawable
+import java.io.File
 import android.app.AppOpsManager
 import android.app.usage.UsageStatsManager
 import android.provider.Settings
@@ -18,6 +30,9 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -32,6 +47,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -97,6 +114,91 @@ class BatteryEventReceiver : BroadcastReceiver() {
     }
 }
 
+class BatteryTrackingService : Service() {
+    private val handler = Handler(Looper.getMainLooper())
+    private var screenOn = true
+    private val ticker = object : Runnable {
+        override fun run() {
+            screenOn = (getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
+            recordSample()
+            handler.postDelayed(this, 30_000L)
+        }
+    }
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> screenOn = false
+                Intent.ACTION_SCREEN_ON -> screenOn = true
+                else -> return
+            }
+            recordSample(force = true)
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        val channelId = "battery_monitor_tracking"
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= 26) {
+            manager.createNotificationChannel(NotificationChannel(channelId, "Battery monitoring", NotificationManager.IMPORTANCE_LOW))
+        }
+        val openApp = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val notification = if (Build.VERSION.SDK_INT >= 26) {
+            Notification.Builder(this, channelId)
+                .setSmallIcon(android.R.drawable.ic_lock_idle_charging)
+                .setContentTitle("Battery Monitor is tracking")
+                .setContentText("Recording battery and screen-off drain")
+                .setContentIntent(openApp)
+                .setOngoing(true)
+                .build()
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+                .setSmallIcon(android.R.drawable.ic_lock_idle_charging)
+                .setContentTitle("Battery Monitor is tracking")
+                .setContentText("Recording battery and screen-off drain")
+                .setContentIntent(openApp)
+                .setOngoing(true)
+                .build()
+        }
+        startForeground(4107, notification)
+        screenOn = (getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenReceiver, filter, Context.RECEIVER_EXPORTED)
+        else {
+            @Suppress("DEPRECATION")
+            registerReceiver(screenReceiver, filter)
+        }
+        recordSample(force = true)
+        handler.postDelayed(ticker, 30_000L)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+
+    private fun recordSample(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        val history = loadSamples(this)
+        val previous = history.lastOrNull()
+        if (!force && previous != null && now - previous.time < 25_000L) return
+        val snapshot = readBatterySnapshot(this)
+        val sample = Sample(now, snapshot.level, snapshot.temperatureC, snapshot.powerW, snapshot.voltageV,
+            snapshot.currentMa, screenOn, SystemClock.elapsedRealtime(), SystemClock.uptimeMillis(), snapshot.plugged)
+        saveSamples(this, (history + sample).takeLast(2880))
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        runCatching { unregisterReceiver(screenReceiver) }
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -108,6 +210,11 @@ class MainActivity : ComponentActivity() {
             window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
             window.attributes = window.attributes.apply { blurBehindRadius = 48 }
         }
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 4108)
+        }
+        val tracking = Intent(this, BatteryTrackingService::class.java)
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(tracking) else startService(tracking)
         setContent { BatteryMonitorApp(this) }
     }
 }
@@ -122,6 +229,7 @@ private fun BatteryMonitorApp(context: Context) {
     var drainMode by remember { mutableStateOf(false) }
     var historyTab by remember { mutableStateOf("Charge") }
     var tileTwo by remember { mutableStateOf("Power") }
+    var selectedApp by remember { mutableStateOf<AppUsageRow?>(null) }
 
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
@@ -140,17 +248,10 @@ private fun BatteryMonitorApp(context: Context) {
     }
 
     LaunchedEffect(Unit) {
-        var lastSaved = 0L
         while (true) {
             battery = readBatterySnapshot(context)
             val now = System.currentTimeMillis()
-            if (now - lastSaved >= 30_000L) {
-                val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-                val next = Sample(now, battery.level, battery.temperatureC, battery.powerW, battery.voltageV, battery.currentMa, pm.isInteractive, SystemClock.elapsedRealtime(), SystemClock.uptimeMillis(), battery.plugged)
-                samples = (samples + next).takeLast(2880)
-                saveSamples(context, samples)
-                lastSaved = now
-            }
+            samples = loadSamples(context)
             delay(2_000L)
         }
     }
@@ -161,18 +262,10 @@ private fun BatteryMonitorApp(context: Context) {
                 .statusBarsPadding().navigationBarsPadding()
         ) {
             // Frosted, translucent header stays below system status icons.
-            Column(
-                Modifier.fillMaxWidth().background(Color.White.copy(alpha = 0.82f))
-                    .padding(horizontal = 20.dp, vertical = 14.dp)
-            ) {
-                Text("BATTERY MONITOR", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.6.sp)
-                Spacer(Modifier.height(3.dp))
-                Text(page, color = Ink, fontSize = 25.sp, fontWeight = FontWeight.Bold)
-            }
-
             when (page) {
-                "Dashboard" -> DashboardPage(battery, samples, selectedMetric, { selectedMetric = it }, range, { range = it }, drainMode, { drainMode = it }, tileTwo, { tileTwo = it })
+                "Dashboard" -> DashboardPage(battery, samples, selectedMetric, { selectedMetric = it }, range, { range = it }, drainMode, { drainMode = it }, tileTwo, { tileTwo = it }) { app -> selectedApp = app; page = "App details" }
                 "History" -> HistoryPage(samples, historyTab, { historyTab = it })
+                "App details" -> selectedApp?.let { AppDetailsPage(it, samples) { page = "Dashboard" } } ?: DashboardPage(battery, samples, selectedMetric, { selectedMetric = it }, range, { range = it }, drainMode, { drainMode = it }, tileTwo, { tileTwo = it }) { app -> selectedApp = app; page = "App details" }
                 else -> SettingsPage(battery)
             }
 
@@ -205,7 +298,7 @@ private fun NavItem(label: String, selected: Boolean, onClick: () -> Unit) {
 private fun ColumnScope.DashboardPage(
     b: BatterySnapshot, samples: List<Sample>, metric: String, onMetric: (String) -> Unit,
     range: String, onRange: (String) -> Unit, drainMode: Boolean, onDrainMode: (Boolean) -> Unit,
-    tileTwo: String, onTileTwo: (String) -> Unit
+    tileTwo: String, onTileTwo: (String) -> Unit, onAppClick: (AppUsageRow) -> Unit
  ) {
     val context = LocalContext.current
     LazyColumn(
@@ -213,6 +306,7 @@ private fun ColumnScope.DashboardPage(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        item { PageHeading("Dashboard") }
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 CardBox(Modifier.weight(1.15f)) {
@@ -237,7 +331,7 @@ private fun ColumnScope.DashboardPage(
                 MetricTileSelector(tileTwo, onTileTwo, b, Blue, Modifier.weight(1f))
             }
         }
-        item { AppUsageSection(context) }
+        item { AppUsageSection(context, samples, b.plugged, onAppClick) }
         item { DrainSection(samples) }
         item {
             CardBox(roomy = true) {
@@ -266,7 +360,8 @@ private fun ColumnScope.DashboardPage(
 @Composable
 private fun ColumnScope.HistoryPage(samples: List<Sample>, tab: String, onTab: (String) -> Unit) {
     val sessions = remember(samples) { buildSessions(samples) }
-    LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item { PageHeading("History") }
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 HistoryTabCard("Charge", tab == "Charge", Modifier.weight(1f)) { onTab("Charge") }
@@ -281,7 +376,8 @@ private fun ColumnScope.HistoryPage(samples: List<Sample>, tab: String, onTab: (
 
 @Composable
 private fun ColumnScope.SettingsPage(b: BatterySnapshot) {
-    Column(Modifier.weight(1f).fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        PageHeading("Settings")
         CardBox {
             Text("Reading information", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))

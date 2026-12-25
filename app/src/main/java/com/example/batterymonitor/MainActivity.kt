@@ -965,6 +965,7 @@ private fun AppUsageSection(context: Context, samples: List<Sample>, plugged: Bo
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(app.label, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             Text("${timeLabel(app.foregroundMs)}  ·  ${app.launches} launches", color = Muted, fontSize = 10.sp)
+                            Text("Wi-Fi ${app.wifiBytes?.let(::formatBytes) ?: "—"}  ·  Mobile ${app.mobileBytes?.let(::formatBytes) ?: "—"}", color = Muted, fontSize = 9.sp)
                         }
                         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(app.estimatedDrainPct?.let { String.format(Locale.US, "%.1f%%", it) } ?: "—", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)

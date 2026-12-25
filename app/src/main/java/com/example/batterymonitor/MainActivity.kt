@@ -964,7 +964,7 @@ private fun SessionCard(session: BatterySession) {
     }
 }
 @Composable
-private fun DrainMetricCard(title: String, duration: Long, used: Int, rate: String, accent: Color) {
+private fun RowScope.DrainMetricCard(title: String, duration: Long, used: Int, rate: String, accent: Color) {
     CardBox(Modifier.weight(1f)) {
         Text(title, color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
         Text(timeLabel(duration), color = Ink, fontSize = 21.sp, fontWeight = FontWeight.Bold)

@@ -652,7 +652,9 @@ private fun readBatterySnapshot(context: Context, intent: Intent? = null): Batte
     } else null
     val voltageSysfs = readSysfsLong(listOf(
         "/sys/class/power_supply/battery/voltage_now",
-        "/sys/class/power_supply/bms/voltage_now"
+        "/sys/class/power_supply/bms/voltage_now",
+        "/sys/class/power_supply/battery/voltage_avg",
+        "/sys/class/power_supply/usb/voltage_now"
     ))?.first?.let { raw ->
         when {
             abs(raw) >= 100_000L -> raw / 1_000_000f
@@ -668,7 +670,9 @@ private fun readBatterySnapshot(context: Context, intent: Intent? = null): Batte
         "/sys/class/power_supply/battery/current_now",
         "/sys/class/power_supply/bms/current_now",
         "/sys/class/power_supply/battery/current_avg",
-        "/sys/class/power_supply/bms/current_avg"
+        "/sys/class/power_supply/bms/current_avg",
+        "/sys/class/power_supply/main/current_now",
+        "/sys/class/power_supply/usb/current_now"
     ))?.first
     fun toMilliAmps(raw: Long): Float? {
         if (raw == Long.MIN_VALUE || raw == 0L) return null
@@ -821,7 +825,6 @@ private fun readAppUsage(context: Context, startTime: Long, samples: List<Sample
                 android.content.pm.ApplicationInfo.CATEGORY_NEWS -> "News"
                 android.content.pm.ApplicationInfo.CATEGORY_MAPS -> "Maps"
                 android.content.pm.ApplicationInfo.CATEGORY_PRODUCTIVITY -> "Productivity"
-                android.content.pm.ApplicationInfo.CATEGORY_ACCESSIBILITY -> "Accessibility"
                 else -> "Uncategorized"
             }
             AppUsageRow(pkg, label, total, launches[pkg] ?: 0, drain, rate, mah, equivalentMa,

@@ -35,6 +35,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
@@ -69,7 +70,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-private val Bg = Color(0xFFF3F5FA)
+private val Bg = Color(0xFFF5F6FC)
 private val Ink = Color(0xFF172033)
 private val Muted = Color(0xFF788397)
 private val Purple = Color(0xFF7657D5)
@@ -273,7 +274,8 @@ private fun BatteryMonitorApp(context: Context) {
 
     MaterialTheme(colorScheme = lightColorScheme(primary = Purple, background = Bg, surface = Color.White)) {
         Column(
-            Modifier.fillMaxSize().background(Bg)
+            Modifier.fillMaxSize()
+                .background(Brush.verticalGradient(listOf(Color(0xFFF8F9FF), Bg, Color(0xFFF0F3FA))))
                 .statusBarsPadding().navigationBarsPadding()
         ) {
             when (page) {
@@ -284,8 +286,8 @@ private fun BatteryMonitorApp(context: Context) {
             }
 
             Row(
-                Modifier.fillMaxWidth().background(Color.White)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                Modifier.fillMaxWidth().background(Color.White.copy(alpha = 0.96f))
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
                 horizontalArrangement = Arrangement.SpaceAround
             ) {
                 NavItem("Dashboard", page == "Dashboard") { page = "Dashboard" }
@@ -298,20 +300,22 @@ private fun BatteryMonitorApp(context: Context) {
 
 @Composable
 private fun PageHeading(title: String) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp)) {
-        Text("BATTERY MONITOR", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
-        Text(title, color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text("BATTERY MONITOR", color = Purple, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.5.sp)
+        Text(title, color = Ink, fontSize = 25.sp, fontWeight = FontWeight.ExtraBold)
     }
 }
 
 @Composable
 private fun NavItem(label: String, selected: Boolean, onClick: () -> Unit) {
-    Column(
-        Modifier.clickable { onClick() }.padding(horizontal = 18.dp, vertical = 7.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(15.dp),
+        color = if (selected) Purple.copy(alpha = 0.11f) else Color.Transparent
     ) {
-        Text(label, color = if (selected) Purple else Muted, fontSize = 13.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
-        if (selected) Spacer(Modifier.padding(top = 4.dp).width(18.dp).height(3.dp).background(Purple, CircleShape))
+        Text(label, Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+            color = if (selected) Purple else Muted, fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium)
     }
 }
 
@@ -323,8 +327,10 @@ private fun ColumnScope.DashboardPage(
     tileTwo: String, onTileTwo: (String) -> Unit, onAppClick: (AppUsageRow) -> Unit
  ) {
     val context = LocalContext.current
+    val listState = rememberLazyListState()
     LazyColumn(
-        Modifier.weight(1f).fillMaxWidth(),
+        state = listState,
+        modifier = Modifier.weight(1f).fillMaxWidth(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
@@ -446,8 +452,8 @@ private fun CardBox(modifier: Modifier = Modifier, roomy: Boolean = false, conte
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = Color.White),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-    ) { Column(Modifier.padding(if (roomy) 18.dp else 14.dp), content = content) }
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) { Column(Modifier.padding(if (roomy) 18.dp else 15.dp), content = content) }
 }
 
 @Composable

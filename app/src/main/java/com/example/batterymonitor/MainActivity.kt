@@ -767,7 +767,7 @@ private fun readPerAppNetworkBytes(context: Context, startTime: Long, endTime: L
     val wifi = mutableMapOf<Int, Long>()
     val mobile = mutableMapOf<Int, Long>()
     fun collect(type: Int, target: MutableMap<Int, Long>) {
-        val stats = manager.queryDetails(type, null, startTime, endTime) ?: return
+        val stats = manager.querySummary(type, null, startTime, endTime) ?: return
         try {
             val bucket = NetworkStats.Bucket()
             while (stats.hasNextBucket()) {
@@ -857,8 +857,9 @@ private fun readAppUsage(context: Context, startTime: Long, samples: List<Sample
                 else -> "Uncategorized"
             }
             AppUsageRow(pkg, label, total, launches[pkg] ?: 0, drain, rate, mah, equivalentMa,
-                intervals.sortedByDescending { it.end }, stats?.totalTimeVisible ?: total,
-                stats?.totalTimeForegroundServiceUsed ?: 0L, bucket,
+                intervals.sortedByDescending { it.end },
+                if (Build.VERSION.SDK_INT >= 29) stats?.totalTimeVisible ?: total else total,
+                if (Build.VERSION.SDK_INT >= 29) stats?.totalTimeForegroundServiceUsed ?: 0L else 0L, bucket,
                 stats?.lastTimeUsed ?: intervals.maxOfOrNull { it.end } ?: 0L,
                 category, pkgInfo?.firstInstallTime ?: 0L, pkgInfo?.lastUpdateTime ?: 0L,
                 networkBytes?.get(info?.uid ?: -1)?.wifi,
@@ -915,7 +916,7 @@ private fun AppUsageSection(context: Context, samples: List<Sample>, plugged: Bo
     }
     var allowed by remember { mutableStateOf(hasUsageAccess(context)) }
     var usage by remember { mutableStateOf<List<AppUsageRow>>(emptyList()) }
-    LaunchedEffect(refresh, sessionStart, samples) {
+    LaunchedEffect(refresh, sessionStart) {
         allowed = hasUsageAccess(context)
         usage = if (allowed) withContext(Dispatchers.IO) { readAppUsage(context, sessionStart, samples) } else emptyList()
     }

@@ -812,10 +812,7 @@ private fun readAppUsage(context: Context, startTime: Long, samples: List<Sample
             val stats = usageStats[pkg]
             val info = runCatching { context.packageManager.getApplicationInfo(pkg, 0) }.getOrNull()
             val pkgInfo = runCatching { context.packageManager.getPackageInfo(pkg, 0) }.getOrNull()
-            val bucket = when (stats?.appStandbyBucket) {
-                5 -> "Active"; 10 -> "Working set"; 20 -> "Frequent"; 30 -> "Rare"; 40 -> "Restricted"
-                else -> "Unavailable"
-            }
+            val bucket = "Unavailable"
             val category = when (info?.category) {
                 android.content.pm.ApplicationInfo.CATEGORY_GAME -> "Game"
                 android.content.pm.ApplicationInfo.CATEGORY_AUDIO -> "Audio"
@@ -829,7 +826,7 @@ private fun readAppUsage(context: Context, startTime: Long, samples: List<Sample
             }
             AppUsageRow(pkg, label, total, launches[pkg] ?: 0, drain, rate, mah, equivalentMa,
                 intervals.sortedByDescending { it.end }, stats?.totalTimeVisible ?: total,
-                stats?.totalTimeForegroundService ?: 0L, bucket,
+                0L, bucket,
                 stats?.lastTimeUsed ?: intervals.maxOfOrNull { it.end } ?: 0L,
                 category, pkgInfo?.firstInstallTime ?: 0L, pkgInfo?.lastUpdateTime ?: 0L)
         }

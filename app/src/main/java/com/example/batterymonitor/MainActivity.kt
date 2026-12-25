@@ -19,6 +19,9 @@ import java.io.File
 import android.app.AppOpsManager
 import android.app.usage.UsageStatsManager
 import android.app.usage.UsageEvents
+import android.app.usage.NetworkStats
+import android.app.usage.NetworkStatsManager
+import android.net.ConnectivityManager
 import android.provider.Settings
 import android.os.Process
 import android.os.BatteryManager
@@ -59,6 +62,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
@@ -729,7 +734,9 @@ private data class AppUsageRow(
     val lastUsed: Long = 0L,
     val category: String = "Unknown",
     val installedAt: Long = 0L,
-    val updatedAt: Long = 0L
+    val updatedAt: Long = 0L,
+    val wifiBytes: Long? = null,
+    val mobileBytes: Long? = null
 )
 
 private fun hasUsageAccess(context: Context): Boolean {
@@ -753,6 +760,30 @@ private fun currentUsageSessionStart(samples: List<Sample>, plugged: Boolean): L
         ?: max(System.currentTimeMillis() - 24L * 60 * 60 * 1000, ordered.firstOrNull()?.time ?: 0L)
 }
 
+private data class AppNetworkBytes(val wifi: Long, val mobile: Long)
+
+private fun readPerAppNetworkBytes(context: Context, startTime: Long, endTime: Long): Map<Int, AppNetworkBytes> {
+    val manager = context.getSystemService(Context.NETWORK_STATS_SERVICE) as NetworkStatsManager
+    val wifi = mutableMapOf<Int, Long>()
+    val mobile = mutableMapOf<Int, Long>()
+    fun collect(type: Int, target: MutableMap<Int, Long>) {
+        val stats = manager.queryDetails(type, null, startTime, endTime) ?: return
+        try {
+            val bucket = NetworkStats.Bucket()
+            while (stats.hasNextBucket()) {
+                if (!stats.getNextBucket(bucket)) break
+                if (bucket.uid >= 0) {
+                    val bytes = (bucket.rxBytes + bucket.txBytes).coerceAtLeast(0L)
+                    target[bucket.uid] = (target[bucket.uid] ?: 0L) + bytes
+                }
+            }
+        } finally { stats.close() }
+    }
+    collect(ConnectivityManager.TYPE_WIFI, wifi)
+    // Null subscriberId queries all mobile networks without accessing SIM identity.
+    collect(ConnectivityManager.TYPE_MOBILE, mobile)
+    return (wifi.keys + mobile.keys).associateWith { uid -> AppNetworkBytes(wifi[uid] ?: 0L, mobile[uid] ?: 0L) }
+}
 private fun readAppUsage(context: Context, startTime: Long, samples: List<Sample>): List<AppUsageRow> {
     if (!hasUsageAccess(context)) return emptyList()
     val endTime = System.currentTimeMillis()
@@ -797,6 +828,7 @@ private fun readAppUsage(context: Context, startTime: Long, samples: List<Sample
     val level = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(1, 100)
     val capacityMah = if (chargeCounter > 0) (chargeCounter / 1000f) * 100f / level else null
     val usageStats = runCatching { manager.queryAndAggregateUsageStats(startTime, endTime) }.getOrNull() ?: emptyMap()
+    val networkBytes = runCatching { readPerAppNetworkBytes(context, startTime, endTime) }.getOrNull()
 
     return slices.mapNotNull { (pkg, intervals) ->
         val total = intervals.sumOf { it.duration }
@@ -828,7 +860,9 @@ private fun readAppUsage(context: Context, startTime: Long, samples: List<Sample
                 intervals.sortedByDescending { it.end }, stats?.totalTimeVisible ?: total,
                 0L, bucket,
                 stats?.lastTimeUsed ?: intervals.maxOfOrNull { it.end } ?: 0L,
-                category, pkgInfo?.firstInstallTime ?: 0L, pkgInfo?.lastUpdateTime ?: 0L)
+                category, pkgInfo?.firstInstallTime ?: 0L, pkgInfo?.lastUpdateTime ?: 0L,
+                networkBytes?.getOrNull(info?.uid ?: -1)?.wifi,
+                networkBytes?.getOrNull(info?.uid ?: -1)?.mobile)
         }
     }.sortedWith(compareByDescending<AppUsageRow> { it.estimatedDrainPct ?: -1f }.thenByDescending { it.foregroundMs }).take(20)
 }
@@ -854,6 +888,14 @@ private fun AppIcon(context: Context, packageName: String, modifier: Modifier = 
     }
 }
 
+private fun formatBytes(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
+    val mb = kb / 1024.0
+    if (mb < 1024.0) return String.format(Locale.US, "%.1f MB", mb)
+    return String.format(Locale.US, "%.2f GB", mb / 1024.0)
+}
 private fun timeLabel(ms: Long): String {
     val mins = ms.coerceAtLeast(0L) / 60_000L
     return if (mins >= 60) "${mins / 60}h ${mins % 60}m" else "${mins}m"
@@ -871,9 +913,11 @@ private fun AppUsageSection(context: Context, samples: List<Sample>, plugged: Bo
             refresh++
         }
     }
-    val allowed = remember(refresh) { hasUsageAccess(context) }
-    val usage = remember(refresh, sessionStart) {
-        if (allowed) readAppUsage(context, sessionStart, samples) else emptyList()
+    var allowed by remember { mutableStateOf(hasUsageAccess(context)) }
+    var usage by remember { mutableStateOf<List<AppUsageRow>>(emptyList()) }
+    LaunchedEffect(refresh, sessionStart, samples) {
+        allowed = hasUsageAccess(context)
+        usage = if (allowed) withContext(Dispatchers.IO) { readAppUsage(context, sessionStart, samples) } else emptyList()
     }
     val totalTime = usage.sumOf { it.foregroundMs }
     CardBox(roomy = true) {
@@ -962,8 +1006,12 @@ private fun ColumnScope.AppDetailsPage(app: AppUsageRow, samples: List<Sample>, 
         }
         CardBox(roomy = true) {
             Text("NETWORK", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            Text("Per-app Wi-Fi and mobile data totals are not exposed to ordinary apps on this Android build.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Column { Text("Wi-Fi", color = Muted, fontSize = 10.sp); Text("Unavailable", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold) }; Column(horizontalAlignment = Alignment.End) { Text("Mobile data", color = Muted, fontSize = 10.sp); Text("Unavailable", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold) } }
+            Text("Usage totals for this app during the selected battery session.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Column { Text("Wi-Fi", color = Muted, fontSize = 10.sp); Text(app.wifiBytes?.let(::formatBytes) ?: "Unavailable", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold) }
+                Column(horizontalAlignment = Alignment.End) { Text("Mobile data", color = Muted, fontSize = 10.sp); Text(app.mobileBytes?.let(::formatBytes) ?: "Unavailable", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold) }
+            }
+            if (app.wifiBytes == null || app.mobileBytes == null) Text("Android did not return one or both network counters. Usage access must remain enabled.", color = Muted, fontSize = 10.sp)
         }
         CardBox(roomy = true) {
             Text("ABOUT THIS APP", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)

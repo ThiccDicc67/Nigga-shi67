@@ -807,7 +807,7 @@ private fun AppIcon(context: Context, packageName: String, modifier: Modifier = 
 
 private fun timeLabel(ms: Long): String {
     val mins = ms.coerceAtLeast(0L) / 60_000L
-    return if (mins >= 60) "\${mins / 60}h \${mins % 60}m" else "\${mins}m"
+    return if (mins >= 60) "${mins / 60}h ${mins % 60}m" else "${mins}m"
 }
 private fun timeOfDay(ms: Long): String =
     java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(ms))
@@ -854,7 +854,7 @@ private fun AppUsageSection(context: Context, samples: List<Sample>, plugged: Bo
                         AppIcon(context, app.packageName, Modifier.size(39.dp))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(app.label, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                            Text("\${timeLabel(app.foregroundMs)}  ·  \${app.launches} launches", color = Muted, fontSize = 10.sp)
+                            Text("${timeLabel(app.foregroundMs)}  ·  ${app.launches} launches", color = Muted, fontSize = 10.sp)
                         }
                         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(app.estimatedDrainPct?.let { String.format(Locale.US, "%.1f%%", it) } ?: "—", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -897,7 +897,7 @@ private fun ColumnScope.AppDetailsPage(app: AppUsageRow, samples: List<Sample>, 
                 }
             }
             Divider(color = Bg)
-            Text("Estimated average draw: \${app.estimatedMa?.let { String.format(Locale.US, "%.0f mA", it) } ?: "Unavailable"}", color = Muted, fontSize = 12.sp)
+            Text("Estimated average draw: ${app.estimatedMa?.let { String.format(Locale.US, "%.0f mA", it) } ?: "Unavailable"}", color = Muted, fontSize = 12.sp)
             Text("These are estimates from sampled battery-level drops during this app's foreground time, not a direct per-app current sensor.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
         }
         CardBox(roomy = true) {
@@ -909,7 +909,7 @@ private fun ColumnScope.AppDetailsPage(app: AppUsageRow, samples: List<Sample>, 
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text("Launches", color = Muted, fontSize = 10.sp)
-                    Text("\${app.launches}", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text("${app.launches}", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }

@@ -84,7 +84,8 @@ data class BatterySnapshot(
     val status: String = "Unknown",
     val health: String = "Unknown",
     val plugged: Boolean = false,
-    val energyNwh: Long? = null
+    val energyNwh: Long? = null,
+    val chargeCounterUah: Long? = null
 ) {
     val powerW: Float?
         get() = if (currentMa != null && voltageV != null) abs(currentMa) * voltageV / 1000f else null
@@ -101,7 +102,8 @@ data class Sample(
     val elapsed: Long = time,
     val uptime: Long = time,
     val plugged: Boolean? = null,
-    val energyNwh: Long? = null
+    val energyNwh: Long? = null,
+    val chargeCounterUah: Long? = null
 )
 
 
@@ -117,7 +119,7 @@ class BatteryEventReceiver : BroadcastReceiver() {
         if (previous != null && previous.plugged == pluggedNow && now - previous.time < 5_000L) return
         val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val sample = Sample(now, snapshot.level, snapshot.temperatureC, snapshot.powerW, snapshot.voltageV,
-            snapshot.currentMa, power.isInteractive, SystemClock.elapsedRealtime(), SystemClock.uptimeMillis(), pluggedNow, snapshot.energyNwh)
+            snapshot.currentMa, power.isInteractive, SystemClock.elapsedRealtime(), SystemClock.uptimeMillis(), pluggedNow, snapshot.energyNwh, snapshot.chargeCounterUah)
         saveSamples(context, (history + sample).takeLast(2880))
     }
 }
@@ -194,7 +196,7 @@ class BatteryTrackingService : Service() {
         if (!force && previous != null && now - previous.time < 25_000L) return
         val snapshot = enrichBatterySnapshot(readBatterySnapshot(this), previous, now)
         val sample = Sample(now, snapshot.level, snapshot.temperatureC, snapshot.powerW, snapshot.voltageV,
-            snapshot.currentMa, screenOn, SystemClock.elapsedRealtime(), SystemClock.uptimeMillis(), snapshot.plugged, snapshot.energyNwh)
+            snapshot.currentMa, screenOn, SystemClock.elapsedRealtime(), SystemClock.uptimeMillis(), snapshot.plugged, snapshot.energyNwh, snapshot.chargeCounterUah)
         saveSamples(this, (history + sample).takeLast(2880))
     }
 
@@ -584,14 +586,14 @@ private fun loadSamples(context: Context): List<Sample> {
             val t = p[0].toLong()
             Sample(t, p[1].toInt(), p[2].toFloatOrNull(), p[3].toFloatOrNull(), p[4].toFloatOrNull(), p[5].toFloatOrNull(),
                 p.getOrNull(6)?.toBooleanStrictOrNull() ?: true, p.getOrNull(7)?.toLongOrNull() ?: t, p.getOrNull(8)?.toLongOrNull() ?: t,
-                p.getOrNull(9)?.toBooleanStrictOrNull(), p.getOrNull(10)?.toLongOrNull())
+                p.getOrNull(9)?.toBooleanStrictOrNull(), p.getOrNull(10)?.toLongOrNull(), p.getOrNull(11)?.toLongOrNull())
         }.getOrNull()
     }
 }
 
 private fun saveSamples(context: Context, samples: List<Sample>) {
     val raw = samples.joinToString(";") { s ->
-        listOf(s.time.toString(), s.level.toString(), s.temp?.toString() ?: "", s.power?.toString() ?: "", s.voltage?.toString() ?: "", s.current?.toString() ?: "", s.screenOn.toString(), s.elapsed.toString(), s.uptime.toString(), s.plugged.toString(), s.energyNwh?.toString() ?: "").joinToString(",")
+        listOf(s.time.toString(), s.level.toString(), s.temp?.toString() ?: "", s.power?.toString() ?: "", s.voltage?.toString() ?: "", s.current?.toString() ?: "", s.screenOn.toString(), s.elapsed.toString(), s.uptime.toString(), s.plugged.toString(), s.energyNwh?.toString() ?: "", s.chargeCounterUah?.toString() ?: "").joinToString(",")
     }
     context.getSharedPreferences("battery_history", Context.MODE_PRIVATE).edit().putString("samples", raw).apply()
 }
@@ -608,12 +610,21 @@ private fun energyDerivedCurrent(previous: Sample?, current: BatterySnapshot, no
     return ma.takeIf { abs(it) in 5f..10_000f }
 }
 
-private fun enrichBatterySnapshot(snapshot: BatterySnapshot, previous: Sample?, now: Long): BatterySnapshot {
-    if (snapshot.currentMa != null) return snapshot
-    val derived = energyDerivedCurrent(previous, snapshot, now) ?: return snapshot
-    return snapshot.copy(currentMa = derived)
+private fun chargeDerivedCurrent(previous: Sample?, current: BatterySnapshot, now: Long): Float? {
+    val before = previous?.chargeCounterUah ?: return null
+    val after = current.chargeCounterUah ?: return null
+    val elapsedMs = now - previous.time
+    if (elapsedMs !in 5_000L..600_000L) return null
+    val hours = elapsedMs / 3_600_000f
+    val ma = (after - before) / hours
+    return ma.takeIf { abs(it) in 5f..10_000f }
 }
 
+private fun enrichBatterySnapshot(snapshot: BatterySnapshot, previous: Sample?, now: Long): BatterySnapshot {
+    if (snapshot.currentMa != null) return snapshot
+    val derived = energyDerivedCurrent(previous, snapshot, now) ?: chargeDerivedCurrent(previous, snapshot, now) ?: return snapshot
+    return snapshot.copy(currentMa = derived)
+}
 private fun readSysfsLong(paths: List<String>): Pair<Long, String>? {
     for (path in paths) {
         val value = runCatching { File(path).readText().trim().toLongOrNull() }.getOrNull()
@@ -688,7 +699,7 @@ private fun readBatterySnapshot(context: Context, intent: Intent? = null): Batte
         ?: listOf(now, average).firstNotNullOfOrNull { raw ->
             if (raw == Int.MIN_VALUE) null else toMilliAmps(raw.toLong())
         }
-    return BatterySnapshot(percent, temp, voltage, current, status, health, plugged, energyNwh)
+    return BatterySnapshot(percent, temp, voltage, current, status, health, plugged, energyNwh, chargeCounter.toLong().takeIf { it > 0L })
 }
 
 private data class BatterySession(val charging: Boolean, val start: Sample, val end: Sample) {

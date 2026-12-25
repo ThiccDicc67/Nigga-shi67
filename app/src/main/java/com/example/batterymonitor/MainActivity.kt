@@ -151,7 +151,7 @@ private fun BatteryMonitorApp(context: Context) {
 @Composable
 private fun NavItem(label: String, selected: Boolean, onClick: () -> Unit) {
     Column(
-        Modifier.clipIfNeeded().clickable { onClick() }.padding(horizontal = 18.dp, vertical = 7.dp),
+        Modifier.clickable { onClick() }.padding(horizontal = 18.dp, vertical = 7.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(label, color = if (selected) Purple else Muted, fontSize = 13.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
@@ -159,11 +159,9 @@ private fun NavItem(label: String, selected: Boolean, onClick: () -> Unit) {
     }
 }
 
-@Composable
-private fun Modifier.clipIfNeeded(): Modifier = this
 
 @Composable
-private fun DashboardPage(
+private fun ColumnScope.DashboardPage(
     b: BatterySnapshot, samples: List<Sample>, metric: String, onMetric: (String) -> Unit,
     range: String, onRange: (String) -> Unit, showVoltage: Boolean
 ) {
@@ -233,7 +231,7 @@ private fun DashboardPage(
 }
 
 @Composable
-private fun HistoryPage(samples: List<Sample>, range: String, onRange: (String) -> Unit) {
+private fun ColumnScope.HistoryPage(samples: List<Sample>, range: String, onRange: (String) -> Unit) {
     LazyColumn(
         Modifier.weight(1f).fillMaxWidth(),
         contentPadding = PaddingValues(16.dp),
@@ -247,7 +245,7 @@ private fun HistoryPage(samples: List<Sample>, range: String, onRange: (String) 
 }
 
 @Composable
-private fun SettingsPage(showVoltage: Boolean, onVoltage: (Boolean) -> Unit, b: BatterySnapshot) {
+private fun ColumnScope.SettingsPage(showVoltage: Boolean, onVoltage: (Boolean) -> Unit, b: BatterySnapshot) {
     Column(Modifier.weight(1f).fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         CardBox {
             Text("Display", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)

@@ -60,7 +60,7 @@ data class BatterySnapshot(
     val currentMa: Float? = null,
     val status: String = "Unknown",
     val health: String = "Unknown",
-    val plugged: Boolean? = null
+    val plugged: Boolean = false
 ) {
     val powerW: Float?
         get() = if (currentMa != null && voltageV != null) abs(currentMa) * voltageV / 1000f else null
@@ -76,7 +76,7 @@ data class Sample(
     val screenOn: Boolean = true,
     val elapsed: Long = time,
     val uptime: Long = time,
-    val plugged: Boolean = false
+    val plugged: Boolean? = null
 )
 
 class MainActivity : ComponentActivity() {
@@ -500,6 +500,7 @@ private data class BatterySession(val charging: Boolean, val start: Sample, val 
 private fun buildSessions(samples: List<Sample>): List<BatterySession> {
     if (samples.size < 2) return emptyList()
     val ordered = samples.filter { it.plugged != null }.sortedBy { it.time }
+    if (ordered.size < 2) return emptyList()
     val result = mutableListOf<BatterySession>()
     var start = ordered.first()
     var previous = start
@@ -509,7 +510,7 @@ private fun buildSessions(samples: List<Sample>): List<BatterySession> {
         if ((sample.plugged == true) != charging && sample.time > start.time) {
             result += BatterySession(charging, start, previous)
             start = sample
-            charging = sample.plugged
+            charging = sample.plugged == true
         }
         previous = sample
     }

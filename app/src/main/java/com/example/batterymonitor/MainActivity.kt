@@ -79,6 +79,24 @@ data class Sample(
     val plugged: Boolean? = null
 )
 
+
+class BatteryEventReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        val action = intent?.action ?: return
+        if (action != Intent.ACTION_POWER_CONNECTED && action != Intent.ACTION_POWER_DISCONNECTED) return
+        val pluggedNow = action == Intent.ACTION_POWER_CONNECTED
+        val snapshot = readBatterySnapshot(context).copy(plugged = pluggedNow)
+        val now = System.currentTimeMillis()
+        val history = loadSamples(context)
+        val previous = history.lastOrNull()
+        if (previous != null && previous.plugged == pluggedNow && now - previous.time < 5_000L) return
+        val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val sample = Sample(now, snapshot.level, snapshot.temperatureC, snapshot.powerW, snapshot.voltageV,
+            snapshot.currentMa, power.isInteractive, SystemClock.elapsedRealtime(), SystemClock.uptimeMillis(), pluggedNow)
+        saveSamples(context, (history + sample).takeLast(2880))
+    }
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

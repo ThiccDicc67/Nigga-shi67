@@ -18,6 +18,7 @@ import android.graphics.drawable.Drawable
 import java.io.File
 import android.app.AppOpsManager
 import android.app.usage.UsageStatsManager
+import android.app.usage.UsageEvents
 import android.provider.Settings
 import android.os.Process
 import android.os.BatteryManager

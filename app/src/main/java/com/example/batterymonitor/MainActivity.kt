@@ -716,23 +716,32 @@ private fun readBatterySnapshot(context: Context, intent: Intent? = null): Batte
 
     val now = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
     val average = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE)
-    val sysfsCurrent = readSysfsLong(listOf(
+    // Discover battery-type power supplies instead of assuming one OEM path.
+    // Never use USB current here: IBUS is charger input current, not battery current.
+    val powerSupplyRoot = File("/sys/class/power_supply")
+    val batterySupplyDirs = runCatching { powerSupplyRoot.listFiles()?.filter { dir ->
+        runCatching { File(dir, "type").readText().trim().equals("Battery", ignoreCase = true) }.getOrDefault(false)
+    } ?: emptyList() }.getOrDefault(emptyList())
+    val batteryCurrentPaths = batterySupplyDirs.flatMap { dir ->
+        listOf(File(dir, "current_now").path, File(dir, "current_avg").path)
+    } + listOf(
         "/sys/class/power_supply/battery/current_now",
         "/sys/class/power_supply/bms/current_now",
         "/sys/class/power_supply/battery/current_avg",
-        "/sys/class/power_supply/bms/current_avg",
-        "/sys/class/power_supply/main/current_now",
-        "/sys/class/power_supply/usb/current_now"
-    ))?.first
+        "/sys/class/power_supply/bms/current_avg"
+    )
+    val sysfsCurrent = readSysfsLong(batteryCurrentPaths.distinct())?.first
+
     fun toMilliAmps(raw: Long): Float? {
         if (raw == Long.MIN_VALUE || raw == 0L) return null
-        val ma = raw / 1000f // Linux power_supply current attributes are in microamps.
-        return ma.takeIf { abs(it) >= 5f && abs(it) <= 10_000f }
+        // Linux power_supply current attributes and Android BatteryManager current
+        // properties are reported in microamps.
+        val ma = raw / 1000f
+        return ma.takeIf { abs(it) >= 1f && abs(it) <= 10_000f }
     }
-    val current = sysfsCurrent?.let(::toMilliAmps)
-        ?: listOf(now, average).firstNotNullOfOrNull { raw ->
-            if (raw == Int.MIN_VALUE) null else toMilliAmps(raw.toLong())
-        }
+    val current = listOf(now, average).firstNotNullOfOrNull { raw ->
+        if (raw == Int.MIN_VALUE) null else toMilliAmps(raw.toLong())
+    } ?: sysfsCurrent?.let(::toMilliAmps)
     return BatterySnapshot(percent, temp, voltage, current, status, health, plugged, energyNwh, chargeCounter.toLong().takeIf { it > 0L })
 }
 

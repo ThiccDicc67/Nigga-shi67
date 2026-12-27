@@ -77,6 +77,9 @@ private val Muted = Color(0xFF788397)
 private val Purple = Color(0xFF7657D5)
 private val Blue = Color(0xFF2878D0)
 private val Green = Color(0xFF218A68)
+private val Teal = Color(0xFF0F9D9A)
+private val Coral = Color(0xFFE47B63)
+private val Amber = Color(0xFFE5A33B)
 
 data class BatterySnapshot(
     val level: Int = 0,
@@ -88,7 +91,14 @@ data class BatterySnapshot(
     val plugged: Boolean = false,
     val energyNwh: Long? = null,
     val chargeCounterUah: Long? = null,
-    val energyDerivedPowerW: Float? = null
+    val energyDerivedPowerW: Float? = null,
+    val currentNowRaw: Int? = null,
+    val currentAverageRaw: Int? = null,
+    val sysfsCurrentRaw: Long? = null,
+    val sysfsCurrentPath: String? = null,
+    val voltageExtraRaw: Int? = null,
+    val voltageSysfsRaw: Long? = null,
+    val voltageSysfsPath: String? = null
 ) {
     val powerW: Float?
         get() = if (currentMa != null && voltageV != null) abs(currentMa) * voltageV / 1000f else energyDerivedPowerW
@@ -354,8 +364,8 @@ private fun ColumnScope.DashboardPage(
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                MetricTile("Temperature", b.temperatureC?.let { String.format(Locale.US, "%.1f °C", it) } ?: "Unavailable", Purple, Modifier.weight(1f))
-                MetricTileSelector(tileTwo, onTileTwo, b, Blue, Modifier.weight(1f))
+                MetricTile("Temperature", b.temperatureC?.let { String.format(Locale.US, "%.1f °C", it) } ?: "Unavailable", Coral, Modifier.weight(1f))
+                MetricTileSelector(tileTwo, onTileTwo, b, Teal, Modifier.weight(1f))
             }
         }
         item { AppUsageSection(context, samples, b.plugged, onAppClick) }
@@ -373,7 +383,7 @@ private fun ColumnScope.DashboardPage(
                 RangePicker(range, onRange)
                 Spacer(Modifier.height(7.dp))
                 val values = filtered(samples, range).mapNotNull { sample -> when (metric) { "Temperature" -> sample.temp; "Power" -> sample.power; "Current" -> sample.current; "Voltage" -> sample.voltage; else -> null } }
-                TrendGraph(values, if (metric == "Temperature") Purple else Blue)
+                TrendGraph(values, when (metric) { "Temperature" -> Coral; "Current" -> Teal; "Voltage" -> Amber; else -> Blue })
                 Spacer(Modifier.height(5.dp))
                 StatsLine(values, when (metric) { "Temperature" -> "°C"; "Current" -> "mA"; "Voltage" -> "V"; else -> "W" })
             }
@@ -419,7 +429,12 @@ private fun ColumnScope.SettingsPage(b: BatterySnapshot) {
             Spacer(Modifier.height(8.dp))
             Text("Current: ${b.currentMa?.let { String.format(Locale.US, "%.0f mA", it) } ?: "Not reported by this device"}", color = Muted, fontSize = 13.sp)
             Text("Voltage: ${b.voltageV?.let { String.format(Locale.US, "%.3f V", it) } ?: "Not reported by this device"}", color = Muted, fontSize = 13.sp)
-            Text("Power is calculated from current × voltage. The app also estimates average current from changes in the battery energy or charge counter when available. Android may not expose these readings on every device; the app will not fabricate them.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
+            Text("Raw currentNow: " + (b.currentNowRaw?.let { if (it == Int.MIN_VALUE) "unsupported (INT_MIN)" else it.toString() } ?: "unavailable") + " µA", color = Muted, fontSize = 11.sp)
+            Text("Raw currentAverage: " + (b.currentAverageRaw?.let { if (it == Int.MIN_VALUE) "unsupported (INT_MIN)" else it.toString() } ?: "unavailable") + " µA", color = Muted, fontSize = 11.sp)
+            Text("Sysfs current: " + (b.sysfsCurrentRaw?.toString() ?: "unreadable") + (b.sysfsCurrentPath?.let { " at " + it } ?: ""), color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
+            Text("Raw voltage extra: " + (b.voltageExtraRaw?.toString() ?: "unavailable") + " mV", color = Muted, fontSize = 11.sp)
+            Text("Sysfs voltage: " + (b.voltageSysfsRaw?.toString() ?: "unreadable") + (b.voltageSysfsPath?.let { " at " + it } ?: ""), color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
+            Text("These diagnostics distinguish a zero reading, an unsupported sentinel, and a readable sysfs value. Power uses battery current × pack voltage or measured counter deltas. USB-input current is never mislabeled as battery current.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
         }
         CardBox {
             Text("Background tracking", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
@@ -697,12 +712,15 @@ private fun readBatterySnapshot(context: Context, intent: Intent? = null): Batte
     val voltageFromEnergy = if (chargeCounter > 0 && energyCounter > 0L) {
         (energyCounter.toDouble() / chargeCounter.toDouble() / 1000.0).toFloat().takeIf { it in 2.0f..10.0f }
     } else null
-    val voltageSysfs = readSysfsLong(listOf(
+    val voltageSysfsReading = readSysfsLong(listOf(
         "/sys/class/power_supply/battery/voltage_now",
         "/sys/class/power_supply/bms/voltage_now",
+        "/sys/class/power_supply/main/voltage_now",
+        "/sys/class/power_supply/parallel/voltage_now",
         "/sys/class/power_supply/battery/voltage_avg",
-        "/sys/class/power_supply/usb/voltage_now"
-    ))?.first?.let { raw ->
+        "/sys/class/power_supply/bms/voltage_avg"
+    ))
+    val voltageSysfs = voltageSysfsReading?.first?.let { raw ->
         when {
             abs(raw) >= 100_000L -> raw / 1_000_000f
             abs(raw) >= 1_000L -> raw / 1_000f
@@ -724,10 +742,15 @@ private fun readBatterySnapshot(context: Context, intent: Intent? = null): Batte
     } + listOf(
         "/sys/class/power_supply/battery/current_now",
         "/sys/class/power_supply/bms/current_now",
+        "/sys/class/power_supply/main/current_now",
+        "/sys/class/power_supply/parallel/current_now",
         "/sys/class/power_supply/battery/current_avg",
-        "/sys/class/power_supply/bms/current_avg"
+        "/sys/class/power_supply/bms/current_avg",
+        "/sys/class/power_supply/main/current_avg",
+        "/sys/class/power_supply/parallel/current_avg"
     )
-    val sysfsCurrent = readSysfsLong(batteryCurrentPaths.distinct())?.first
+    val sysfsCurrentReading = readSysfsLong(batteryCurrentPaths.distinct())
+    val sysfsCurrent = sysfsCurrentReading?.first
 
     fun toMilliAmps(raw: Long): Float? {
         if (raw == Long.MIN_VALUE || raw == 0L) return null
@@ -739,7 +762,15 @@ private fun readBatterySnapshot(context: Context, intent: Intent? = null): Batte
     val current = listOf(now, average).firstNotNullOfOrNull { raw ->
         if (raw == Int.MIN_VALUE) null else toMilliAmps(raw.toLong())
     } ?: sysfsCurrent?.let(::toMilliAmps)
-    return BatterySnapshot(percent, temp, voltage, current, status, health, plugged, energyNwh, chargeCounter.toLong().takeIf { it > 0L })
+    return BatterySnapshot(
+        level = percent, temperatureC = temp, voltageV = voltage, currentMa = current,
+        status = status, health = health, plugged = plugged, energyNwh = energyNwh,
+        chargeCounterUah = chargeCounter.toLong().takeIf { it > 0L },
+        currentNowRaw = now, currentAverageRaw = average,
+        sysfsCurrentRaw = sysfsCurrentReading?.first, sysfsCurrentPath = sysfsCurrentReading?.second,
+        voltageExtraRaw = i?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1),
+        voltageSysfsRaw = voltageSysfsReading?.first, voltageSysfsPath = voltageSysfsReading?.second
+    )
 }
 
 private data class BatterySession(val charging: Boolean, val start: Sample, val end: Sample) {

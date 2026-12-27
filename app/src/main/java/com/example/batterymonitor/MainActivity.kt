@@ -2,6 +2,8 @@ package com.example.batterymonitor
 
 import android.content.BroadcastReceiver
 import android.content.Context
+import android.net.Uri
+import rikka.shizuku.Shizuku
 import android.content.Intent
 import android.content.IntentFilter
 import android.app.Notification
@@ -213,8 +215,15 @@ class BatteryTrackingService : Service() {
 }
 
 class MainActivity : ComponentActivity() {
+    private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+        if (requestCode == 4110 && grantResult == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            ShizukuBatteryBridge.start(this)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = android.graphics.Color.TRANSPARENT
         window.navigationBarColor = android.graphics.Color.TRANSPARENT
@@ -229,6 +238,16 @@ class MainActivity : ComponentActivity() {
         val tracking = Intent(this, BatteryTrackingService::class.java)
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(tracking) else startService(tracking)
         setContent { BatteryMonitorApp(this) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        ShizukuBatteryBridge.start(this)
+    }
+
+    override fun onDestroy() {
+        Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
+        super.onDestroy()
     }
 }
 
@@ -417,6 +436,37 @@ private fun ColumnScope.SettingsPage(b: BatterySnapshot) {
                 Text(if (usageAllowed) "Manage Usage access" else "Grant Usage access")
             }
             Text("This is a special Android setting, not a normal runtime permission. It lets this app read app-usage and network-usage statistics.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
+        }
+        CardBox {
+            Text("Advanced sensor access (optional)", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            val shizukuAvailable = ShizukuBatteryBridge.isAvailable()
+            val shizukuGranted = ShizukuBatteryBridge.hasPermission()
+            Text(
+                when {
+                    shizukuGranted -> "Shizuku is connected and permission is granted. The app can try reading battery sysfs values with shell-level access."
+                    shizukuAvailable -> "Shizuku is running. Grant this app access to try reading battery sensor files."
+                    else -> "Optional: install and start Shizuku to let the app try reading battery sensor files with ADB-level access. Root is not required, but some files may still be blocked by Realme."
+                },
+                color = Muted, fontSize = 12.sp, lineHeight = 18.sp
+            )
+            Button(onClick = {
+                when {
+                    shizukuGranted -> ShizukuBatteryBridge.start(context)
+                    shizukuAvailable -> ShizukuBatteryBridge.requestPermission()
+                    else -> {
+                        val launch = context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+                        if (launch != null) context.startActivity(launch)
+                        else context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/download/")))
+                    }
+                }
+            }) {
+                Text(when {
+                    shizukuGranted -> "Connect / retry Shizuku"
+                    shizukuAvailable -> "Grant Shizuku access"
+                    else -> "Open Shizuku setup"
+                })
+            }
+            Text("Shizuku must be started again after reboot when using wireless debugging. This permission is optional and can be revoked in Shizuku. The app only requests fixed battery current/voltage readings, not arbitrary shell commands.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
         }
         CardBox {
             Text("Reading information", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
@@ -712,7 +762,15 @@ private fun readBatterySnapshot(context: Context, intent: Intent? = null): Batte
             else -> raw.toFloat()
         }
     }?.takeIf { it in 2.0f..10.0f }
-    val voltage = voltageExtra ?: voltageFromEnergy ?: voltageSysfs
+    val shizukuVoltage = (ShizukuBatteryBridge.readAttribute("voltage_now")
+        ?: ShizukuBatteryBridge.readAttribute("voltage_avg"))?.let { raw ->
+        when {
+            abs(raw) >= 100_000L -> raw / 1_000_000f
+            abs(raw) >= 1_000L -> raw / 1_000f
+            else -> raw.toFloat()
+        }
+    }?.takeIf { it in 2.0f..10.0f }
+    val voltage = voltageExtra ?: voltageFromEnergy ?: voltageSysfs ?: shizukuVoltage
 
     val now = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
     val average = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE)
@@ -739,9 +797,12 @@ private fun readBatterySnapshot(context: Context, intent: Intent? = null): Batte
         val ma = raw / 1000f
         return ma.takeIf { abs(it) >= 1f && abs(it) <= 10_000f }
     }
+    val shizukuCurrent = ShizukuBatteryBridge.readAttribute("current_now")
+        ?: ShizukuBatteryBridge.readAttribute("current_avg")
     val current = listOf(now, average).firstNotNullOfOrNull { raw ->
         if (raw == Int.MIN_VALUE) null else toMilliAmps(raw.toLong())
     } ?: sysfsCurrent?.let(::toMilliAmps)
+        ?: shizukuCurrent?.let(::toMilliAmps)
     return BatterySnapshot(percent, temp, voltage, current, status, health, plugged, energyNwh, chargeCounter.toLong().takeIf { it > 0L })
 }
 

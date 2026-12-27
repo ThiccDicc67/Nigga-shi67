@@ -698,7 +698,7 @@ private fun readBatterySnapshot(context: Context, intent: Intent? = null): Batte
     val energyCounter = manager.getLongProperty(BatteryManager.BATTERY_PROPERTY_ENERGY_COUNTER)
     val energyNwh = energyCounter.takeIf { it > 0L }
     val voltageFromEnergy = if (chargeCounter > 0 && energyCounter > 0L) {
-        (energyCounter.toDouble() / chargeCounter.toDouble() / 1000.0).toFloat().takeIf { it in 2.0f..6.0f }
+        (energyCounter.toDouble() / chargeCounter.toDouble() / 1000.0).toFloat().takeIf { it in 2.0f..10.0f }
     } else null
     val voltageSysfs = readSysfsLong(listOf(
         "/sys/class/power_supply/battery/voltage_now",
@@ -711,7 +711,7 @@ private fun readBatterySnapshot(context: Context, intent: Intent? = null): Batte
             abs(raw) >= 1_000L -> raw / 1_000f
             else -> raw.toFloat()
         }
-    }?.takeIf { it in 2.0f..6.0f }
+    }?.takeIf { it in 2.0f..10.0f }
     val voltage = voltageExtra ?: voltageFromEnergy ?: voltageSysfs
 
     val now = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)

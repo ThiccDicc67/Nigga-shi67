@@ -301,14 +301,6 @@ private fun BatteryMonitorApp(context: Context) {
 }
 
 @Composable
-private fun PageHeading(title: String) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text("BATTERY MONITOR", color = Purple, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.5.sp)
-        Text(title, color = Ink, fontSize = 25.sp, fontWeight = FontWeight.ExtraBold)
-    }
-}
-
-@Composable
 private fun NavItem(label: String, selected: Boolean, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
@@ -333,17 +325,22 @@ private fun ColumnScope.DashboardPage(
     LazyColumn(
         state = listState,
         modifier = Modifier.weight(1f).fillMaxWidth(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(13.dp)
     ) {
-        item { PageHeading("Dashboard") }
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 CardBox(Modifier.weight(1.15f)) {
-                    Text("BATTERY HEALTH", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("BATTERY LEVEL", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp, modifier = Modifier.weight(1f))
+                        Surface(shape = CircleShape, color = (if (b.status == "Charging") Green else Blue).copy(alpha = 0.10f)) {
+                            Text(b.status, Modifier.padding(horizontal = 8.dp, vertical = 3.dp), color = if (b.status == "Charging") Green else Blue, fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
                     Text("${b.level}%", color = Ink, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+                    val animatedLevel by androidx.compose.animation.core.animateFloatAsState(targetValue = b.level.coerceIn(0, 100) / 100f, label = "battery-level")
                     Box(Modifier.fillMaxWidth().height(11.dp).background(Color(0xFFE9EAF2), CircleShape)) {
-                        Box(Modifier.fillMaxWidth(b.level.coerceIn(0, 100) / 100f).height(11.dp).background(Purple, CircleShape))
+                        Box(Modifier.fillMaxWidth(animatedLevel).height(11.dp).background(Brush.horizontalGradient(listOf(Purple, Color(0xFF9B83F0))), CircleShape))
                     }
                     Text(b.health, color = Muted, fontSize = 11.sp, maxLines = 1)
                 }
@@ -390,8 +387,7 @@ private fun ColumnScope.DashboardPage(
 @Composable
 private fun ColumnScope.HistoryPage(samples: List<Sample>, tab: String, onTab: (String) -> Unit) {
     val sessions = remember(samples) { buildSessions(samples) }
-    LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { PageHeading("History") }
+    LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 HistoryTabCard("Charge", tab == "Charge", Modifier.weight(1f)) { onTab("Charge") }
@@ -410,7 +406,6 @@ private fun ColumnScope.SettingsPage(b: BatterySnapshot) {
     val usageAllowed = hasUsageAccess(context)
     val notificationsAllowed = Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        PageHeading("Settings")
         CardBox {
             Text("App usage and network access", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             Text(if (usageAllowed) "Usage access is enabled. App activity and per-app network counters can be queried." else "Usage access is needed for app names, screen time, launches and per-app Wi-Fi/mobile data.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
@@ -454,8 +449,9 @@ private fun CardBox(modifier: Modifier = Modifier, roomy: Boolean = false, conte
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = Color.White),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-    ) { Column(Modifier.padding(if (roomy) 18.dp else 15.dp), content = content) }
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE9ECF5)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
+    ) { Column(Modifier.padding(if (roomy) 18.dp else 15.dp), verticalArrangement = Arrangement.spacedBy(3.dp), content = content) }
 }
 
 @Composable
@@ -468,8 +464,8 @@ private fun MetricTileSelector(selected: String, onSelected: (String) -> Unit, b
         "Voltage" -> b.voltageV?.let { String.format(Locale.US, "%.3f V", it) } ?: "Unavailable"
         else -> "Unavailable"
     }
-    Card(modifier, shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
-        Column(Modifier.padding(11.dp)) {
+    Card(modifier, shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = accent.copy(alpha = 0.055f)), border = androidx.compose.foundation.BorderStroke(1.dp, accent.copy(alpha = 0.16f)), elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)) {
+        Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(selected, color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1)
                 Box {
@@ -489,8 +485,8 @@ private fun MetricTileSelector(selected: String, onSelected: (String) -> Unit, b
 
 @Composable
 private fun MetricTile(title: String, value: String, accent: Color, modifier: Modifier = Modifier) {
-    Card(modifier, shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
-        Column(Modifier.padding(11.dp)) {
+    Card(modifier, shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = accent.copy(alpha = 0.055f)), border = androidx.compose.foundation.BorderStroke(1.dp, accent.copy(alpha = 0.16f)), elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)) {
+        Column(Modifier.padding(12.dp)) {
             Text(title, color = Muted, fontSize = 12.sp)
             Spacer(Modifier.height(7.dp))
             Text(value, color = Ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
@@ -847,6 +843,7 @@ private fun readPerAppNetworkBytes(context: Context, startTime: Long, endTime: L
 private fun measuredDischargeMah(before: Sample, after: Sample): Float? {
     val elapsedMs = after.time - before.time
     if (elapsedMs !in 5_000L..180_000L || before.plugged != false || after.plugged != false) return null
+    if (!before.screenOn || !after.screenOn) return null
 
     // Prefer the battery fuel-gauge charge counter (µAh).
     val chargeDeltaUah = if (before.chargeCounterUah != null && after.chargeCounterUah != null) {
@@ -921,11 +918,13 @@ private fun readAppUsage(context: Context, startTime: Long, samples: List<Sample
                 (min(after.time, slice.end) - max(before.time, slice.start)).coerceAtLeast(0L)
             }.toLong()
         }.filterValues { it > 0L }
-        val activeMs = activeByApp.values.sum().toFloat()
-        if (activeMs <= 0f) continue
-        activeByApp.forEach { (pkg, activeMsForApp) ->
-            attributedMah[pkg] = (attributedMah[pkg] ?: 0f) + intervalMah * activeMsForApp / activeMs
-        }
+        // Only credit an interval when exactly one app owned the foreground time.
+        // If the app changed during the 30s sampling window, discard that ambiguous interval
+        // instead of dividing one battery reading between unrelated apps.
+        if (activeByApp.size != 1) continue
+        val (pkg, activeMs) = activeByApp.entries.first()
+        if (activeMs < (after.time - before.time) * 0.75f) continue
+        attributedMah[pkg] = (attributedMah[pkg] ?: 0f) + intervalMah
     }
     val battery = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
     val chargeCounter = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
@@ -1064,7 +1063,7 @@ private fun AppUsageSection(context: Context, samples: List<Sample>, plugged: Bo
                     if (index != usage.lastIndex) Divider(color = Bg, thickness = 1.dp)
                 }
             }
-            Text("Battery use is estimated from measured charge, energy or current changes during each app's foreground intervals.", color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
+            Text("Estimated only from battery-counter changes during clear, single-app screen-on intervals. Ambiguous intervals are excluded.", color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
         }
     }
 }
@@ -1094,7 +1093,7 @@ private fun ColumnScope.AppDetailsPage(app: AppUsageRow, samples: List<Sample>, 
             }
             Divider(color = Bg)
             Text("Estimated average draw: " + (app.estimatedMa?.let { String.format(Locale.US, "%.0f mA", it) } ?: "Unavailable"), color = Muted, fontSize = 12.sp)
-            Text("Estimated from battery-controller changes during this app's foreground intervals. Android does not expose a direct per-app current sensor.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
+            Text("Based on battery-counter changes during clear screen-on intervals where this app was the only foreground app. This is an estimate, not a direct per-app sensor reading.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
         }
         CardBox(roomy = true) {
             Text("USAGE", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)

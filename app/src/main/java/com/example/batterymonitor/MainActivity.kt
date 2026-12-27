@@ -2,7 +2,6 @@ package com.example.batterymonitor
 
 import android.content.BroadcastReceiver
 import android.content.Context
-import android.net.Uri
 import android.content.Intent
 import android.content.IntentFilter
 import android.app.Notification
@@ -419,37 +418,6 @@ private fun ColumnScope.SettingsPage(b: BatterySnapshot) {
                 Text(if (usageAllowed) "Manage Usage access" else "Grant Usage access")
             }
             Text("This is a special Android setting, not a normal runtime permission. It lets this app read app-usage and network-usage statistics.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
-        }
-        CardBox {
-            Text("Advanced sensor access (optional)", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-            val shizukuAvailable = ShizukuBatteryBridge.isAvailable()
-            val shizukuGranted = ShizukuBatteryBridge.hasPermission()
-            Text(
-                when {
-                    shizukuGranted -> "Shizuku is connected and permission is granted. The app can try reading battery sysfs values with shell-level access."
-                    shizukuAvailable -> "Shizuku is running. Grant this app access to try reading battery sensor files."
-                    else -> "Optional: install and start Shizuku to let the app try reading battery sensor files with ADB-level access. Root is not required, but some files may still be blocked by Realme."
-                },
-                color = Muted, fontSize = 12.sp, lineHeight = 18.sp
-            )
-            Button(onClick = {
-                when {
-                    shizukuGranted -> ShizukuBatteryBridge.start(context)
-                    shizukuAvailable -> ShizukuBatteryBridge.requestPermission()
-                    else -> {
-                        val launch = context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
-                        if (launch != null) context.startActivity(launch)
-                        else context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/download/")))
-                    }
-                }
-            }) {
-                Text(when {
-                    shizukuGranted -> "Connect / retry Shizuku"
-                    shizukuAvailable -> "Grant Shizuku access"
-                    else -> "Open Shizuku setup"
-                })
-            }
-            Text("Shizuku must be started again after reboot when using wireless debugging. This permission is optional and can be revoked in Shizuku. The app only requests fixed battery current/voltage readings, not arbitrary shell commands.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
         }
         CardBox {
             Text("Reading information", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)

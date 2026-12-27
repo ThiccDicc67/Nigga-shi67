@@ -3,7 +3,6 @@ package com.example.batterymonitor
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.net.Uri
-import rikka.shizuku.Shizuku
 import android.content.Intent
 import android.content.IntentFilter
 import android.app.Notification
@@ -215,15 +214,8 @@ class BatteryTrackingService : Service() {
 }
 
 class MainActivity : ComponentActivity() {
-    private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
-        if (requestCode == 4110 && grantResult == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            ShizukuBatteryBridge.start(this)
-        }
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = android.graphics.Color.TRANSPARENT
         window.navigationBarColor = android.graphics.Color.TRANSPARENT
@@ -240,15 +232,6 @@ class MainActivity : ComponentActivity() {
         setContent { BatteryMonitorApp(this) }
     }
 
-    override fun onResume() {
-        super.onResume()
-        ShizukuBatteryBridge.start(this)
-    }
-
-    override fun onDestroy() {
-        Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
-        super.onDestroy()
-    }
 }
 
 @Composable
@@ -762,15 +745,7 @@ private fun readBatterySnapshot(context: Context, intent: Intent? = null): Batte
             else -> raw.toFloat()
         }
     }?.takeIf { it in 2.0f..10.0f }
-    val shizukuVoltage = (ShizukuBatteryBridge.readAttribute("voltage_now")
-        ?: ShizukuBatteryBridge.readAttribute("voltage_avg"))?.let { raw ->
-        when {
-            abs(raw) >= 100_000L -> raw / 1_000_000f
-            abs(raw) >= 1_000L -> raw / 1_000f
-            else -> raw.toFloat()
-        }
-    }?.takeIf { it in 2.0f..10.0f }
-    val voltage = voltageExtra ?: voltageFromEnergy ?: voltageSysfs ?: shizukuVoltage
+    val voltage = voltageExtra ?: voltageFromEnergy ?: voltageSysfs
 
     val now = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
     val average = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE)
@@ -797,12 +772,9 @@ private fun readBatterySnapshot(context: Context, intent: Intent? = null): Batte
         val ma = raw / 1000f
         return ma.takeIf { abs(it) >= 1f && abs(it) <= 10_000f }
     }
-    val shizukuCurrent = ShizukuBatteryBridge.readAttribute("current_now")
-        ?: ShizukuBatteryBridge.readAttribute("current_avg")
     val current = listOf(now, average).firstNotNullOfOrNull { raw ->
         if (raw == Int.MIN_VALUE) null else toMilliAmps(raw.toLong())
     } ?: sysfsCurrent?.let(::toMilliAmps)
-        ?: shizukuCurrent?.let(::toMilliAmps)
     return BatterySnapshot(percent, temp, voltage, current, status, health, plugged, energyNwh, chargeCounter.toLong().takeIf { it > 0L })
 }
 
@@ -904,6 +876,37 @@ private fun readPerAppNetworkBytes(context: Context, startTime: Long, endTime: L
     }
     return AppNetworkUsage(byUid, wifiOk, mobileOk)
 }
+private fun measuredDischargeMah(before: Sample, after: Sample): Float? {
+    val elapsedMs = after.time - before.time
+    if (elapsedMs !in 5_000L..180_000L || before.plugged != false || after.plugged != false) return null
+
+    // Prefer the battery fuel-gauge charge counter (µAh).
+    val chargeDeltaUah = if (before.chargeCounterUah != null && after.chargeCounterUah != null) {
+        before.chargeCounterUah - after.chargeCounterUah
+    } else 0L
+    if (chargeDeltaUah in 10L..250_000L) return chargeDeltaUah / 1000f
+
+    // Energy counter is in nWh. Convert the measured energy change to mAh.
+    val energyDeltaNwh = if (before.energyNwh != null && after.energyNwh != null) {
+        before.energyNwh - after.energyNwh
+    } else 0L
+    val voltage = listOfNotNull(before.voltage, after.voltage).average().toFloat()
+    if (energyDeltaNwh > 0L && voltage in 2f..10f) {
+        val mah = energyDeltaNwh / (1_000_000f * voltage)
+        if (mah in 0.01f..250f) return mah
+    }
+
+    // Last fallback: integrate two valid live-current samples over the interval.
+    val currentA = before.current?.let { abs(it) }
+    val currentB = after.current?.let { abs(it) }
+    if (currentA != null && currentB != null && currentA in 1f..10_000f && currentB in 1f..10_000f) {
+        val averageMa = (currentA + currentB) / 2f
+        val mah = averageMa * elapsedMs / 3_600_000f
+        if (mah in 0.01f..250f) return mah
+    }
+    return null
+}
+
 private fun readAppUsage(context: Context, startTime: Long, samples: List<Sample>): List<AppUsageRow> {
     if (!hasUsageAccess(context)) return emptyList()
     val endTime = System.currentTimeMillis()
@@ -939,10 +942,23 @@ private fun readAppUsage(context: Context, startTime: Long, samples: List<Sample
     }
     closeActive(endTime)
 
-    // Battery percentage is coarse, so apportion the session drop by foreground time.
+    // Attribute measured battery-controller changes to whichever app was foreground
+    // during each sample interval. This preserves changes in real consumption over time.
     val orderedSamples = samples.filter { it.time >= startTime }.sortedBy { it.time }
-    val sessionDrop = ((orderedSamples.firstOrNull()?.level ?: 0) - (orderedSamples.lastOrNull()?.level ?: 0)).coerceAtLeast(0)
-    val totalForeground = slices.values.sumOf { list -> list.sumOf { it.duration } }.toFloat()
+    val attributedMah = mutableMapOf<String, Float>()
+    for ((before, after) in orderedSamples.zipWithNext()) {
+        val intervalMah = measuredDischargeMah(before, after) ?: continue
+        val activeByApp = slices.mapValues { (_, appSlices) ->
+            appSlices.sumOf { slice ->
+                (min(after.time, slice.end) - max(before.time, slice.start)).coerceAtLeast(0L)
+            }.toLong()
+        }.filterValues { it > 0L }
+        val activeMs = activeByApp.values.sum().toFloat()
+        if (activeMs <= 0f) continue
+        activeByApp.forEach { (pkg, activeMsForApp) ->
+            attributedMah[pkg] = (attributedMah[pkg] ?: 0f) + intervalMah * activeMsForApp / activeMs
+        }
+    }
     val battery = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
     val chargeCounter = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
     val level = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(1, 100)
@@ -953,11 +969,11 @@ private fun readAppUsage(context: Context, startTime: Long, samples: List<Sample
     return slices.mapNotNull { (pkg, intervals) ->
         val total = intervals.sumOf { it.duration }
         if (total <= 0L || pkg == context.packageName) null else {
-            val drain = if (sessionDrop > 0 && totalForeground > 0f) sessionDrop * total / totalForeground else null
+            val mah = attributedMah[pkg]?.takeIf { it > 0f }
             val hours = total / 3_600_000f
-            val rate = drain?.div(hours)
-            val mah = if (drain != null && capacityMah != null) drain * capacityMah / 100f else null
-            val equivalentMa = if (mah != null && hours > 0f) mah / hours else null
+            val equivalentMa = mah?.div(hours)?.takeIf { hours > 0f }
+            val drain = if (mah != null && capacityMah != null) mah / capacityMah * 100f else null
+            val rate = drain?.div(hours)?.takeIf { hours > 0f }
             val label = runCatching {
                 context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(pkg, 0)).toString()
             }.getOrDefault(pkg.substringAfterLast('.'))
@@ -1080,7 +1096,7 @@ private fun AppUsageSection(context: Context, samples: List<Sample>, plugged: Bo
                     if (index != usage.lastIndex) Divider(color = Bg, thickness = 1.dp)
                 }
             }
-            Text("App drain is estimated from battery drops sampled while each app was in the foreground.", color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
+            Text("Battery use is estimated from measured charge, energy or current changes during each app's foreground intervals.", color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
         }
     }
 }
@@ -1110,7 +1126,7 @@ private fun ColumnScope.AppDetailsPage(app: AppUsageRow, samples: List<Sample>, 
             }
             Divider(color = Bg)
             Text("Estimated average draw: " + (app.estimatedMa?.let { String.format(Locale.US, "%.0f mA", it) } ?: "Unavailable"), color = Muted, fontSize = 12.sp)
-            Text("Estimate apportioned by foreground time across this battery session. Not a direct per-app current measurement.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
+            Text("Estimated from battery-controller changes during this app's foreground intervals. Android does not expose a direct per-app current sensor.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
         }
         CardBox(roomy = true) {
             Text("USAGE", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)

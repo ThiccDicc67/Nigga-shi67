@@ -340,21 +340,24 @@ private fun ColumnScope.DashboardPage(
     ) {
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                CardBox(Modifier.weight(1.15f)) {
+                CardBox(Modifier.weight(1.15f), accent = Purple) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("BATTERY LEVEL", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp, modifier = Modifier.weight(1f))
                         Surface(shape = CircleShape, color = (if (b.status == "Charging") Green else Blue).copy(alpha = 0.10f)) {
                             Text(b.status, Modifier.padding(horizontal = 8.dp, vertical = 3.dp), color = if (b.status == "Charging") Green else Blue, fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                         }
                     }
-                    Text("${b.level}%", color = Ink, fontSize = 34.sp, fontWeight = FontWeight.Bold)
-                    val animatedLevel by androidx.compose.animation.core.animateFloatAsState(targetValue = b.level.coerceIn(0, 100) / 100f, label = "battery-level")
-                    Box(Modifier.fillMaxWidth().height(11.dp).background(Color(0xFFE9EAF2), CircleShape)) {
-                        Box(Modifier.fillMaxWidth(animatedLevel).height(11.dp).background(Brush.horizontalGradient(listOf(Purple, Color(0xFF9B83F0))), CircleShape))
+                    Text("${b.level}%", color = Purple, fontSize = 36.sp, fontWeight = FontWeight.Bold)
+                    val animatedLevel by androidx.compose.animation.core.animateFloatAsState(targetValue = b.level.coerceIn(0, 100) / 100f, animationSpec = androidx.compose.animation.core.tween(durationMillis = 650), label = "battery-level")
+                    Box(Modifier.fillMaxWidth().height(12.dp).background(Color(0xFFE9EAF2), CircleShape)) {
+                        Box(Modifier.fillMaxWidth(animatedLevel).height(12.dp).background(Brush.horizontalGradient(listOf(Color(0xFF8B72E8), Color(0xFFB49AFB), Color(0xFF6C9CF4))), CircleShape))
                     }
-                    Text(b.health, color = Muted, fontSize = 11.sp, maxLines = 1)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(7.dp).background(if (b.status == "Charging") Green else Coral, CircleShape))
+                        Text("  ${b.health}", color = Muted, fontSize = 11.sp, maxLines = 1)
+                    }
                 }
-                CardBox(Modifier.weight(0.85f)) {
+                CardBox(Modifier.weight(0.85f), accent = Teal) {
                     Text("TIME REMAINING", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp)
                     Spacer(Modifier.height(7.dp))
                     Text(remainingTime(samples, b), color = Ink, fontSize = 21.sp, fontWeight = FontWeight.Bold, maxLines = 2)
@@ -459,13 +462,15 @@ private fun HistoryChartCard(title: String, unit: String, values: List<Float>, c
 }
 
 @Composable
-private fun CardBox(modifier: Modifier = Modifier, roomy: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+private fun CardBox(modifier: Modifier = Modifier, roomy: Boolean = false, accent: Color? = null, content: @Composable ColumnScope.() -> Unit) {
+    val surface = accent?.copy(alpha = 0.045f) ?: Color.White
+    val outline = accent?.copy(alpha = 0.18f) ?: Color(0xFFE9ECF5)
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE9ECF5)),
-        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
+        colors = CardDefaults.cardColors(containerColor = surface),
+        border = androidx.compose.foundation.BorderStroke(1.dp, outline),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (accent != null) 2.dp else 3.dp)
     ) { Column(Modifier.padding(if (roomy) 18.dp else 15.dp), verticalArrangement = Arrangement.spacedBy(3.dp), content = content) }
 }
 
@@ -516,8 +521,9 @@ private fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(50),
-        color = if (selected) Purple.copy(alpha = 0.12f) else Bg,
-        contentColor = if (selected) Purple else Muted
+        color = if (selected) Purple.copy(alpha = 0.14f) else Bg,
+        contentColor = if (selected) Purple else Muted,
+        border = if (selected) androidx.compose.foundation.BorderStroke(1.dp, Purple.copy(alpha = 0.25f)) else null
     ) { Text(label, Modifier.padding(horizontal = 14.dp, vertical = 8.dp), fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
 }
 
@@ -548,13 +554,25 @@ private fun TrendGraph(values: List<Float>, color: Color) {
         val low = values.minOrNull() ?: 0f
         val high = values.maxOrNull() ?: (low + 1f)
         val span = max(high - low, 0.05f)
-        val path = Path()
-        values.forEachIndexed { index, value ->
+        val points = values.mapIndexed { index, value ->
             val x = left + (right - left) * index / (values.size - 1).toFloat()
             val y = bottom - ((value - low) / span) * (bottom - top)
-            if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            androidx.compose.ui.geometry.Offset(x, y)
         }
-        drawPath(path, color, style = Stroke(width = 3.dp.toPx()))
+        val line = Path().apply {
+            points.forEachIndexed { index, point -> if (index == 0) moveTo(point.x, point.y) else lineTo(point.x, point.y) }
+        }
+        val fill = Path().apply {
+            moveTo(points.first().x, bottom)
+            points.forEach { lineTo(it.x, it.y) }
+            lineTo(points.last().x, bottom)
+            close()
+        }
+        drawPath(fill, Brush.verticalGradient(listOf(color.copy(alpha = 0.20f), color.copy(alpha = 0.015f)), startY = top, endY = bottom))
+        drawPath(line, color, style = Stroke(width = 3.dp.toPx()))
+        val latest = points.last()
+        drawCircle(color.copy(alpha = 0.18f), radius = 8.dp.toPx(), center = latest)
+        drawCircle(color, radius = 3.5.dp.toPx(), center = latest)
     }
 }
 
